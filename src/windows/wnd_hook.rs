@@ -11,7 +11,7 @@ use windows::{core::{w, BOOL, HSTRING}, Win32::{
             CallNextHookEx, CallWindowProcW, DefWindowProcW, EnumWindows, GetClassNameW, GetClientRect, GetForegroundWindow, GetWindowLongPtrW,
             GetWindowRect, GetWindowThreadProcessId, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW,
             UnhookWindowsHookEx, SetWindowTextW,
-            GWLP_WNDPROC, HCBT_MINMAX, HHOOK, SW_RESTORE, WH_CBT, WM_CLOSE, WM_KEYDOWN, WM_SYSKEYDOWN, WNDPROC,
+            GWLP_WNDPROC, HCBT_CREATEWND, HCBT_MINMAX, HHOOK, SW_RESTORE, WH_CBT, WM_CLOSE, WM_KEYDOWN, WM_SYSKEYDOWN, WNDPROC,
             WM_IME_SETCONTEXT, WM_IME_NOTIFY, WM_ACTIVATE, WA_INACTIVE, GWL_STYLE, SIZE_MAXIMIZED,
             SIZE_MINIMIZED,
             SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_ENTERSIZEMOVE,
@@ -51,22 +51,22 @@ static SET_WINDOW_LONG_PTR_W_HOOK_ID: AtomicBool = AtomicBool::new(false);
 static SET_WINDOW_LONG_PTR_A_HOOK_ID: AtomicBool = AtomicBool::new(true);
 static WND_HOOK_INIT_DONE: AtomicBool = AtomicBool::new(false);
 
+fn wnd_class_is(name: &[u16]) -> bool {
+    let expected = w!("UnityWndClass");
+    unsafe {
+        let mut p = expected.0;
+        for &c in name {
+            if *p == 0 || *p != c {
+                return false;
+            }
+            p = p.add(1);
+        }
+        *p == 0
+    }
+}
+
 fn find_game_window() -> HWND {
     static FOUND_HWND: AtomicIsize = AtomicIsize::new(0);
-
-    fn wnd_class_is(name: &[u16]) -> bool {
-        let expected = w!("UnityWndClass");
-        unsafe {
-            let mut p = expected.0;
-            for &c in name {
-                if *p == 0 || *p != c {
-                    return false;
-                }
-                p = p.add(1);
-            }
-            *p == 0
-        }
-    }
 
     extern "system" fn enum_proc(hwnd: HWND, _lparam: LPARAM) -> BOOL {
         unsafe {
@@ -703,7 +703,20 @@ extern "system" fn wnd_proc(hwnd: HWND, umsg: c_uint, wparam: WPARAM, lparam: LP
 
 static mut HCBTHOOK: HHOOK = HHOOK(ptr::null_mut());
 extern "system" fn cbt_proc(ncode: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if ncode == HCBT_MINMAX as i32 &&
+    if ncode == HCBT_CREATEWND as i32 &&
+        !WND_HOOK_INIT_DONE.load(atomic::Ordering::Acquire)
+    {
+        let hwnd = HWND(wparam.0 as *mut _);
+        let mut class_name = [0u16; 32];
+        let len = unsafe { GetClassNameW(hwnd, &mut class_name) } as usize;
+        if len != 0 && wnd_class_is(&class_name[..len]) {
+            TARGET_HWND.store(hwnd.0 as isize, atomic::Ordering::Release);
+            Thread::main_thread().schedule(|| {
+                unsafe { init_hwnd(get_target_hwnd()); }
+            });
+        }
+    } else if ncode == HCBT_MINMAX as i32 &&
+        WND_HOOK_INIT_DONE.load(atomic::Ordering::Acquire) &&
         lparam.0 as i32 != SW_RESTORE.0 &&
         Hachimi::instance().config.load().windows.block_minimize_in_full_screen &&
         UnityScreen::get_fullScreen()
@@ -719,24 +732,29 @@ pub fn init() {
         let hwnd = find_game_window();
         if hwnd.0 == ptr::null_mut() {
             warn!("Game window not found yet, waiting for it to be created");
-            std::thread::spawn(|| {
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-                loop {
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                    let hwnd = find_game_window();
-                    if hwnd.0 != ptr::null_mut() {
-                        TARGET_HWND.store(hwnd.0 as isize, atomic::Ordering::Release);
-                        Thread::main_thread().schedule(|| {
-                            init_hwnd(get_target_hwnd());
-                        });
-                        return;
+            if let Ok(hhook) = SetWindowsHookExW(WH_CBT, Some(cbt_proc), None, GetCurrentThreadId()) {
+                HCBTHOOK = hhook;
+            } else {
+                error!("Failed to install CBT hook, falling back to polling");
+                std::thread::spawn(|| {
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                        let hwnd = find_game_window();
+                        if hwnd.0 != ptr::null_mut() {
+                            TARGET_HWND.store(hwnd.0 as isize, atomic::Ordering::Release);
+                            Thread::main_thread().schedule(|| {
+                                init_hwnd(get_target_hwnd());
+                            });
+                            return;
+                        }
+                        if std::time::Instant::now() >= deadline {
+                            error!("Timed out waiting for the game window");
+                            return;
+                        }
                     }
-                    if std::time::Instant::now() >= deadline {
-                        error!("Timed out waiting for the game window");
-                        return;
-                    }
-                }
-            });
+                });
+            }
             return;
         }
         init_hwnd(hwnd);
@@ -844,8 +862,10 @@ unsafe fn init_hwnd(hwnd: HWND) {
         }
 
         info!("Adding CBT hook");
-        if let Ok(hhook) = SetWindowsHookExW(WH_CBT, Some(cbt_proc), None, GetCurrentThreadId()) {
-            HCBTHOOK = hhook;
+        if HCBTHOOK.0 == ptr::null_mut() {
+            if let Ok(hhook) = SetWindowsHookExW(WH_CBT, Some(cbt_proc), None, GetCurrentThreadId()) {
+                HCBTHOOK = hhook;
+            }
         }
 
         // Apply always on top
