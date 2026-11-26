@@ -2,7 +2,7 @@ use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
     ptr::null_mut,
-    sync::{Mutex, atomic::{AtomicBool, Ordering}},
+    sync::{Mutex, atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering}},
     time::Instant,
 };
 
@@ -11,17 +11,25 @@ use rust_i18n::t;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    core::{gui, Hachimi}, il2cpp::{
+    core::{gui::RawKeybind, Hachimi},
+    il2cpp::{
         ext::Il2CppStringExt,
         hook::{
             UnityEngine_CoreModule::{Component, GameObject, Object, Transform},
             Unity_InputSystem::Gamepad::{
-                GamepadAxes, GamepadButton, current_gamepad_state,
+                GamepadAxes, GamepadButton, GamepadSnapshot, current_gamepad_state,
                 DPAD_UP, DPAD_DOWN, DPAD_LEFT, DPAD_RIGHT,
                 LEFT_SHOULDER, RIGHT_SHOULDER,
                 BUTTON_SOUTH, BUTTON_EAST, BUTTON_WEST, BUTTON_NORTH,
             },
-            umamusume::ModelController,
+            umamusume::{
+                HorseRaceInfo,
+                ModelController,
+                RaceHorseManagerBase,
+                RaceResultScene,
+                RaceViewBase,
+                SceneManager
+            }
         },
         symbols::IEnumerable,
         types::*,
@@ -32,7 +40,6 @@ const LOOK_RADIUS: f32 = 5.0;
 const OVERLAY_FADE_IN: f32 = 0.18;
 const OVERLAY_HOLD: f32 = 1.6;
 const OVERLAY_FADE_OUT: f32 = 0.35;
-const UNSUPPORTED_LIVE_MUSIC_ID: i32 = 1157;
 
 pub const LIVE_POSITION_CHOICES: &[(&str, i32)] = &[
     ("Place01", 0x1),
@@ -125,58 +132,90 @@ impl Default for Vec3Config {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct FreeCameraKeybinds {
-    pub move_forward: u16,
-    pub move_back: u16,
-    pub move_left: u16,
-    pub move_right: u16,
-    pub move_down: u16,
-    pub move_up: u16,
-    pub look_up: u16,
-    pub look_down: u16,
-    pub look_left: u16,
-    pub look_right: u16,
-    pub fov_increase: u16,
-    pub fov_decrease: u16,
-    pub follow_offset_up: u16,
-    pub follow_offset_down: u16,
-    pub follow_offset_left: u16,
-    pub follow_offset_right: u16,
-    pub target_previous: u16,
-    pub target_next: u16,
-    pub part_previous: u16,
-    pub part_next: u16,
-    pub reset: u16,
-    pub cycle_mode: u16,
-    pub reverse: u16,
+    pub move_forward: RawKeybind,
+    pub move_back: RawKeybind,
+    pub move_left: RawKeybind,
+    pub move_right: RawKeybind,
+    pub move_down: RawKeybind,
+    pub move_up: RawKeybind,
+    pub look_up: RawKeybind,
+    pub look_down: RawKeybind,
+    pub look_left: RawKeybind,
+    pub look_right: RawKeybind,
+    pub fov_increase: RawKeybind,
+    pub fov_decrease: RawKeybind,
+    pub follow_offset_up: RawKeybind,
+    pub follow_offset_down: RawKeybind,
+    pub follow_offset_left: RawKeybind,
+    pub follow_offset_right: RawKeybind,
+    pub target_previous: RawKeybind,
+    pub target_next: RawKeybind,
+    pub part_previous: RawKeybind,
+    pub part_next: RawKeybind,
+    pub reset: RawKeybind,
+    pub cycle_mode: RawKeybind,
+    pub reverse: RawKeybind,
 }
 
 impl Default for FreeCameraKeybinds {
     fn default() -> Self {
-        use windows::Win32::UI::Input::KeyboardAndMouse::*;
-        Self {
-            move_forward: VK_W.0,      // W
-            move_back: VK_S.0,         // S
-            move_left: VK_A.0,         // A
-            move_right: VK_D.0,        // D
-            move_down: VK_LCONTROL.0,         // Left Ctrl
-            move_up: VK_SPACE.0,           // Space
-            look_up: VK_UP.0,           // Up
-            look_down: VK_DOWN.0,         // Down
-            look_left: VK_LEFT.0,         // Left
-            look_right: VK_RIGHT.0,        // Right
-            fov_increase: VK_Q.0,      // Q
-            fov_decrease: VK_E.0,      // E
-            follow_offset_up: VK_I.0,  // I
-            follow_offset_down: VK_K.0,// K
-            follow_offset_left: VK_J.0,// J
-            follow_offset_right: VK_L.0,// L
-            target_previous: VK_OEM_4.0,   // [
-            target_next: VK_OEM_6.0,       // ]
-            part_previous: VK_OEM_1.0,     // ;
-            part_next: VK_OEM_7.0,         // '
-            reset: VK_R.0,             // R
-            cycle_mode: VK_F.0,        // F
-            reverse: VK_V.0,           // V
+        #[cfg(target_os = "windows")]
+        {
+            use windows::Win32::UI::Input::KeyboardAndMouse::*;
+            Self {
+                move_forward: VK_W.0,
+                move_back: VK_S.0,
+                move_left: VK_A.0,
+                move_right: VK_D.0,
+                move_down: VK_LCONTROL.0,
+                move_up: VK_SPACE.0,
+                look_up: VK_UP.0,
+                look_down: VK_DOWN.0,
+                look_left: VK_LEFT.0,
+                look_right: VK_RIGHT.0,
+                fov_increase: VK_Q.0,
+                fov_decrease: VK_E.0,
+                follow_offset_up: VK_I.0,
+                follow_offset_down: VK_K.0,
+                follow_offset_left: VK_J.0,
+                follow_offset_right: VK_L.0,
+                target_previous: VK_OEM_4.0,
+                target_next: VK_OEM_6.0,
+                part_previous: VK_OEM_1.0,
+                part_next: VK_OEM_7.0,
+                reset: VK_R.0,
+                cycle_mode: VK_F.0,
+                reverse: VK_V.0,
+            }
+        }
+        #[cfg(target_os = "android")]
+        {
+            use crate::android::gui_impl::keymap::*;
+            Self {
+                move_forward: KEYCODE_W,
+                move_back: KEYCODE_S,
+                move_left: KEYCODE_A,
+                move_right: KEYCODE_D,
+                move_down: KEYCODE_CTRL_LEFT,
+                move_up: KEYCODE_SPACE,
+                look_up: KEYCODE_DPAD_UP,
+                look_down: KEYCODE_DPAD_DOWN,
+                look_left: KEYCODE_DPAD_LEFT,
+                look_right: KEYCODE_DPAD_RIGHT,
+                fov_increase: KEYCODE_Q,
+                fov_decrease: KEYCODE_E,
+                follow_offset_up: KEYCODE_I,
+                follow_offset_down: KEYCODE_K,
+                follow_offset_left: KEYCODE_J,
+                follow_offset_right: KEYCODE_L,
+                target_previous: KEYCODE_LEFT_BRACKET,
+                target_next: KEYCODE_RIGHT_BRACKET,
+                part_previous: KEYCODE_SEMICOLON,
+                part_next: KEYCODE_APOSTROPHE,
+                reset: KEYCODE_R,
+                cycle_mode: KEYCODE_F,
+                reverse: KEYCODE_V,
+            }
         }
     }
 }
@@ -190,6 +229,11 @@ pub struct FreeCameraConfig {
     pub live_disable_character_teleport: bool,
     pub live_force_all_characters_visible: bool,
     pub show_overlay: bool,
+    #[cfg(target_os = "android")]
+    pub android_touch_controls: bool,
+    #[cfg(target_os = "android")]
+    pub touch_sensitivity: f32,
+    pub reset_on_race_end: bool,
     pub selfie_use_head_transform: bool,
     pub live_selfie_horizontal_stabilization: f32,
     pub live_selfie_vertical_stabilization: f32,
@@ -227,6 +271,11 @@ impl Default for FreeCameraConfig {
             live_disable_character_teleport: false,
             live_force_all_characters_visible: false,
             show_overlay: true,
+            #[cfg(target_os = "android")]
+            android_touch_controls: false,
+            #[cfg(target_os = "android")]
+            touch_sensitivity: 10.0,
+            reset_on_race_end: false,
             selfie_use_head_transform: false,
             live_selfie_horizontal_stabilization: 0.0,
             live_selfie_vertical_stabilization: 0.0,
@@ -479,6 +528,157 @@ struct GamepadState {
     last_buttons: u16,
 }
 
+#[cfg(target_os = "android")]
+#[derive(Clone, Copy, Debug, Default)]
+struct AndroidGamepadInput {
+    seen: bool,
+    axes: GamepadAxes,
+    key_buttons: u16,
+    hat_buttons: u16,
+    digital_lt: bool,
+    digital_rt: bool,
+}
+
+#[cfg(target_os = "android")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TouchHoldState {
+    pub forward: bool,
+    pub back: bool,
+    pub left: bool,
+    pub right: bool,
+    pub up: bool,
+    pub down: bool,
+}
+
+#[cfg(target_os = "android")]
+impl TouchHoldState {
+    pub fn merge(&mut self, other: Self) {
+        self.forward |= other.forward;
+        self.back |= other.back;
+        self.left |= other.left;
+        self.right |= other.right;
+        self.up |= other.up;
+        self.down |= other.down;
+    }
+}
+
+#[cfg(target_os = "android")]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TouchRect {
+    pub min_x: f32,
+    pub min_y: f32,
+    pub max_x: f32,
+    pub max_y: f32,
+}
+
+#[cfg(target_os = "android")]
+impl TouchRect {
+    pub const fn new(min_x: f32, min_y: f32, max_x: f32, max_y: f32) -> Self {
+        Self { min_x, min_y, max_x, max_y }
+    }
+
+    pub fn contains_padded(&self, x: f32, y: f32, pad: f32) -> bool {
+        x >= self.min_x - pad
+            && x <= self.max_x + pad
+            && y >= self.min_y - pad
+            && y <= self.max_y + pad
+    }
+}
+
+#[cfg(target_os = "android")]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TouchControlRects {
+    pub visible: bool,
+    pub dpad_bounds: Option<TouchRect>,
+    pub forward: Option<TouchRect>,
+    pub back: Option<TouchRect>,
+    pub left: Option<TouchRect>,
+    pub right: Option<TouchRect>,
+    pub up: Option<TouchRect>,
+    pub down: Option<TouchRect>,
+}
+
+#[cfg(target_os = "android")]
+impl TouchControlRects {
+    pub fn eval_hold(&self, x: f32, y: f32) -> (bool, TouchHoldState) {
+        if !self.visible {
+            return (false, TouchHoldState::default());
+        }
+        let pad = 4.0;
+        let mut hold = TouchHoldState::default();
+        let mut hit = false;
+
+        if let Some(r) = self.forward {
+            if r.contains_padded(x, y, pad) {
+                hold.forward = true;
+                hit = true;
+            }
+        }
+        if let Some(r) = self.back {
+            if r.contains_padded(x, y, pad) {
+                hold.back = true;
+                hit = true;
+            }
+        }
+        if let Some(r) = self.left {
+            if r.contains_padded(x, y, pad) {
+                hold.left = true;
+                hit = true;
+            }
+        }
+        if let Some(r) = self.right {
+            if r.contains_padded(x, y, pad) {
+                hold.right = true;
+                hit = true;
+            }
+        }
+        if let Some(r) = self.up {
+            if r.contains_padded(x, y, pad) {
+                hold.up = true;
+                hit = true;
+            }
+        }
+        if let Some(r) = self.down {
+            if r.contains_padded(x, y, pad) {
+                hold.down = true;
+                hit = true;
+            }
+        }
+
+        if !hit {
+            if let (Some(bounds), Some(fwd), Some(bck), Some(lft), Some(rgt)) =
+                (self.dpad_bounds, self.forward, self.back, self.left, self.right)
+            {
+                if bounds.contains_padded(x, y, pad) {
+                    let top_zone = y < fwd.max_y;
+                    let bot_zone = y > bck.min_y;
+                    let left_zone = x < lft.max_x;
+                    let right_zone = x > rgt.min_x;
+                    if top_zone && left_zone {
+                        hold.forward = true;
+                        hold.left = true;
+                        hit = true;
+                    } else if top_zone && right_zone {
+                        hold.forward = true;
+                        hold.right = true;
+                        hit = true;
+                    } else if bot_zone && left_zone {
+                        hold.back = true;
+                        hold.left = true;
+                        hit = true;
+                    } else if bot_zone && right_zone {
+                        hold.back = true;
+                        hold.right = true;
+                        hit = true;
+                    }
+                }
+            }
+        }
+
+        (hit, hold)
+    }
+}
+
 #[derive(Debug)]
 struct FreeCameraState {
     scene: CameraScene,
@@ -514,8 +714,13 @@ struct FreeCameraState {
     race_target: Vec3,
     race_target_rot: Quat,
     race_target_seen: bool,
+    race_was_running: bool,
     key_state: KeyState,
     gamepad: GamepadState,
+    #[cfg(target_os = "android")]
+    android_gamepad: AndroidGamepadInput,
+    #[cfg(target_os = "android")]
+    touch_hold: TouchHoldState,
     right_mouse_down: bool,
     last_mouse_pos: Option<(i32, i32)>,
     last_tick: Instant,
@@ -566,8 +771,13 @@ impl FreeCameraState {
             race_target: Vec3::default(),
             race_target_rot: Quat { w: 1.0, x: 0.0, y: 0.0, z: 0.0 },
             race_target_seen: false,
+            race_was_running: false,
             key_state: KeyState::default(),
             gamepad: GamepadState::default(),
+            #[cfg(target_os = "android")]
+            android_gamepad: AndroidGamepadInput::default(),
+            #[cfg(target_os = "android")]
+            touch_hold: TouchHoldState::default(),
             right_mouse_down: false,
             last_mouse_pos: None,
             last_tick: Instant::now(),
@@ -618,6 +828,11 @@ impl FreeCameraState {
         self.race_target_seen = false;
         self.camera_rotation = None;
         self.key_state = KeyState::default();
+        self.gamepad = GamepadState::default();
+        #[cfg(target_os = "android")]
+        {
+            self.android_gamepad = AndroidGamepadInput::default();
+        }
         self.right_mouse_down = false;
         self.last_mouse_pos = None;
 
@@ -701,6 +916,7 @@ impl FreeCameraState {
     fn set_scene(&mut self, scene: CameraScene, config: &FreeCameraConfig) {
         if self.scene != scene {
             self.scene = scene;
+            self.race_was_running = false;
             self.reset_with_config(config);
         }
     }
@@ -721,8 +937,12 @@ impl FreeCameraState {
 static STATE: Lazy<Mutex<FreeCameraState>> = Lazy::new(|| Mutex::new(FreeCameraState::new()));
 static OVERLAY_MESSAGE: Lazy<Mutex<Option<OverlayMessage>>> = Lazy::new(|| Mutex::new(None));
 static RELOAD_CONFIG_REQUESTED: AtomicBool = AtomicBool::new(false);
-static LIVE_UNSUPPORTED: AtomicBool = AtomicBool::new(false);
+static LIVE_MUSIC_ID: AtomicI32 = AtomicI32::new(0);
+static LIVE_DEBUG_HOOK_MASK: AtomicU32 = AtomicU32::new(0);
 static TOGGLE_LIVE_PAUSE_REQUESTED: AtomicBool = AtomicBool::new(false);
+#[cfg(target_os = "android")]
+static TOUCH_CONTROL_RECTS: Lazy<Mutex<TouchControlRects>> =
+    Lazy::new(|| Mutex::new(TouchControlRects::default()));
 
 thread_local! {
     static LIVE_SECONDARY_CAMERA_UPDATE_DEPTH: Cell<u32> = const { Cell::new(0) };
@@ -754,45 +974,67 @@ pub fn reload_runtime_config() {
 }
 
 pub fn is_enabled() -> bool {
-    Hachimi::instance().config.load().windows.free_camera.enabled &&
-        !LIVE_UNSUPPORTED.load(Ordering::Acquire)
+    Hachimi::instance().config.load().free_camera.enabled
 }
 
 pub fn set_live_music_id(music_id: i32) {
-    let unsupported = music_id == UNSUPPORTED_LIVE_MUSIC_ID;
-    let was_unsupported = LIVE_UNSUPPORTED.swap(unsupported, Ordering::AcqRel);
-
-    if !unsupported {
-        return;
-    }
-
+    LIVE_MUSIC_ID.store(music_id, Ordering::Release);
+    LIVE_DEBUG_HOOK_MASK.store(0, Ordering::Release);
     let config = Hachimi::instance().config.load();
-    let mut state = STATE.lock().unwrap();
-    if state.scene == CameraScene::Live {
-        state.scene = CameraScene::None;
-        state.reset_with_config(&config.windows.free_camera);
-    }
-    drop(state);
-    *OVERLAY_MESSAGE.lock().unwrap() = None;
+    debug!(
+        "[free_camera] live awake: music_id={} enabled={} remove_cam_fx={} remove_screen_fx={} disable_tp={}",
+        music_id,
+        config.free_camera.enabled,
+        config.free_camera.remove_camera_effects,
+        config.free_camera.live_remove_screen_effects,
+        config.free_camera.live_disable_character_teleport
+    );
+}
 
-    if !was_unsupported && config.windows.free_camera.enabled {
-        gui::request_notification(gui::NotificationRequest::Custom(
-            t!("notification.free_camera_unavailable_live").into_owned(),
-        ));
+pub fn live_music_id() -> i32 {
+    LIVE_MUSIC_ID.load(Ordering::Acquire)
+}
+
+pub fn debug_log_live_hook_once(bit: u32, name: &str) {
+    let prev = LIVE_DEBUG_HOOK_MASK.fetch_or(bit, Ordering::AcqRel);
+    if prev & bit == 0 {
+        debug!(
+            "[free_camera] live hook active: {} (music_id={})",
+            name,
+            LIVE_MUSIC_ID.load(Ordering::Acquire)
+        );
     }
 }
 
+pub fn is_race_running() -> bool {
+    SceneManager::is_race_scene_family()
+        && RaceHorseManagerBase::is_race_active()
+        && !HorseRaceInfo::is_finished_cached()
+}
+
+fn is_race_suppressed(config: &FreeCameraConfig) -> bool {
+    config.reset_on_race_end && !is_race_running()
+}
+
 pub fn is_game_input_capture_active() -> bool {
-    if !is_enabled() {
+    let config = Hachimi::instance().config.load();
+    if !config.free_camera.enabled {
         return false;
     }
 
-    matches!(STATE.lock().unwrap().scene, CameraScene::Live | CameraScene::Race)
+    match lock_state().scene {
+        CameraScene::Live => true,
+        CameraScene::Race => {
+            !is_race_suppressed(&config.free_camera)
+                && !RaceResultScene::is_active()
+        }
+        CameraScene::None => false,
+    }
 }
 
 pub fn overlay_message() -> Option<(String, f32)> {
     let config = Hachimi::instance().config.load();
-    if !config.windows.free_camera.enabled || !config.windows.free_camera.show_overlay {
+    if !config.free_camera.enabled || !config.free_camera.show_overlay {
         return None;
     }
 
@@ -820,7 +1062,7 @@ pub fn overlay_message() -> Option<(String, f32)> {
 
 pub fn has_overlay_message() -> bool {
     let config = Hachimi::instance().config.load();
-    if !config.windows.free_camera.enabled || !config.windows.free_camera.show_overlay {
+    if !config.free_camera.enabled || !config.free_camera.show_overlay {
         return false;
     }
 
@@ -833,7 +1075,7 @@ pub fn has_overlay_message() -> bool {
 }
 
 fn set_overlay_message(content: String) {
-    if !Hachimi::instance().config.load().windows.free_camera.show_overlay {
+    if !Hachimi::instance().config.load().free_camera.show_overlay {
         return;
     }
 
@@ -880,9 +1122,16 @@ pub fn scene() -> CameraScene {
 
 pub fn is_scene_enabled(scene: CameraScene) -> bool {
     let config = Hachimi::instance().config.load();
-    config.windows.free_camera.enabled &&
-        !LIVE_UNSUPPORTED.load(Ordering::Acquire) &&
-        STATE.lock().unwrap().scene == scene
+    if !config.free_camera.enabled {
+        return false;
+    }
+    if scene == CameraScene::Race
+        && (is_race_suppressed(&config.free_camera)
+            || RaceResultScene::is_active())
+    {
+        return false;
+    }
+    lock_state().scene == scene
 }
 
 pub fn mode() -> FreeCameraMode {
@@ -908,17 +1157,17 @@ pub fn is_live_first_person() -> bool {
 }
 
 pub fn is_race_first_person() -> bool {
-    if !is_enabled() {
+    if !is_scene_enabled(CameraScene::Race) {
         return false;
     }
 
-    let state = STATE.lock().unwrap();
+    let state = lock_state();
     state.scene == CameraScene::Race && state.mode == FreeCameraMode::FirstPerson
 }
 
 pub fn is_live_head_selfie() -> bool {
     let config = Hachimi::instance().config.load();
-    if !config.windows.free_camera.enabled || !config.windows.free_camera.selfie_use_head_transform {
+    if !config.free_camera.enabled || !config.free_camera.selfie_use_head_transform {
         return false;
     }
 
@@ -928,11 +1177,11 @@ pub fn is_live_head_selfie() -> bool {
 
 pub fn is_race_head_selfie() -> bool {
     let config = Hachimi::instance().config.load();
-    if !config.windows.free_camera.enabled || !config.windows.free_camera.selfie_use_head_transform {
+    if !config.free_camera.selfie_use_head_transform || !is_scene_enabled(CameraScene::Race) {
         return false;
     }
 
-    let state = STATE.lock().unwrap();
+    let state = lock_state();
     state.scene == CameraScene::Race && state.mode == FreeCameraMode::SelfieStick
 }
 
@@ -949,16 +1198,11 @@ pub fn camera_rotation() -> Option<Quaternion_t> {
 }
 
 pub fn fov_for_scene(scene: CameraScene) -> Option<f32> {
-    let config = Hachimi::instance().config.load();
-    if !config.windows.free_camera.enabled {
+    if !is_scene_enabled(scene) {
         return None;
     }
 
-    let state = STATE.lock().unwrap();
-    if state.scene != scene {
-        return None;
-    }
-
+    let state = lock_state();
     Some(match scene {
         CameraScene::Live => state.live_fov,
         CameraScene::Race => state.race_fov,
@@ -968,71 +1212,109 @@ pub fn fov_for_scene(scene: CameraScene) -> Option<f32> {
 
 pub fn should_remove_camera_effects() -> bool {
     let config = Hachimi::instance().config.load();
-    config.windows.free_camera.enabled &&
-        config.windows.free_camera.remove_camera_effects &&
+    config.free_camera.enabled &&
+        config.free_camera.remove_camera_effects &&
         STATE.lock().unwrap().scene == CameraScene::Live
 }
 
 pub fn should_remove_live_screen_effects() -> bool {
     let config = Hachimi::instance().config.load();
-    config.windows.free_camera.enabled &&
-        config.windows.free_camera.live_remove_screen_effects &&
-        !LIVE_UNSUPPORTED.load(Ordering::Acquire) &&
-        STATE.lock().unwrap().scene == CameraScene::Live
+    config.free_camera.enabled &&
+        config.free_camera.live_remove_screen_effects &&
+        lock_state().scene == CameraScene::Live
 }
 
 pub fn should_disable_live_character_teleport() -> bool {
     let config = Hachimi::instance().config.load();
-    config.windows.free_camera.enabled &&
-        config.windows.free_camera.live_disable_character_teleport &&
+    config.free_camera.enabled &&
+        config.free_camera.live_disable_character_teleport &&
         STATE.lock().unwrap().scene == CameraScene::Live
 }
 
 pub fn should_force_live_characters_visible() -> bool {
     let config = Hachimi::instance().config.load();
-    config.windows.free_camera.enabled &&
-        config.windows.free_camera.live_force_all_characters_visible &&
+    config.free_camera.enabled &&
+        config.free_camera.live_force_all_characters_visible &&
         STATE.lock().unwrap().scene == CameraScene::Live
 }
 
 pub fn set_live_active() {
     let config = Hachimi::instance().config.load();
-    if !config.windows.free_camera.enabled || LIVE_UNSUPPORTED.load(Ordering::Acquire) {
+    if !config.free_camera.enabled {
         return;
     }
 
-    STATE.lock().unwrap().set_scene(CameraScene::Live, &config.windows.free_camera);
+    lock_state().set_scene(CameraScene::Live, &config.free_camera);
 }
 
 pub fn begin_live_director_update() {
     let config = Hachimi::instance().config.load();
-    if !config.windows.free_camera.enabled || LIVE_UNSUPPORTED.load(Ordering::Acquire) {
+    if !config.free_camera.enabled {
         return;
     }
 
-    STATE.lock().unwrap().live_follow_timeline_updated = false;
+    lock_state().live_follow_timeline_updated = false;
 }
 
 pub fn set_race_active() {
     let config = Hachimi::instance().config.load();
-    if !config.windows.free_camera.enabled {
+    if !config.free_camera.enabled {
         return;
     }
 
-    STATE.lock().unwrap().set_scene(CameraScene::Race, &config.windows.free_camera);
+    lock_state().set_scene(CameraScene::Race, &config.free_camera);
 }
 
 pub fn end_scene(scene: CameraScene) {
     if scene == CameraScene::Live {
-        LIVE_UNSUPPORTED.store(false, Ordering::Release);
+        LIVE_MUSIC_ID.store(0, Ordering::Release);
+        LIVE_DEBUG_HOOK_MASK.store(0, Ordering::Release);
         TOGGLE_LIVE_PAUSE_REQUESTED.store(false, Ordering::Release);
     }
 
     let config = Hachimi::instance().config.load();
-    let mut state = STATE.lock().unwrap();
+    let mut state = lock_state();
     if state.scene == scene {
         state.scene = CameraScene::None;
-        state.reset_with_config(&config.windows.free_camera);
+        state.race_was_running = false;
+        #[cfg(target_os = "android")]
+        {
+            state.touch_hold = TouchHoldState::default();
+            *TOUCH_CONTROL_RECTS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = TouchControlRects::default();
+        }
+        state.reset_with_config(&config.free_camera);
+    }
+}
+
+pub fn on_race_state_updated() {
+    let config = Hachimi::instance().config.load();
+    let running = is_race_running();
+    let mut restore_heads = false;
+    {
+        let mut state = lock_state();
+        if state.scene == CameraScene::Race {
+            if running {
+                state.race_was_running = true;
+            } else if state.race_was_running {
+                state.race_was_running = false;
+                #[cfg(target_os = "android")]
+                {
+                    state.touch_hold = TouchHoldState::default();
+                    *TOUCH_CONTROL_RECTS
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = TouchControlRects::default();
+                }
+                if config.free_camera.reset_on_race_end {
+                    state.reset_with_config(&config.free_camera);
+                    restore_heads = true;
+                }
+            }
+        }
+    }
+    if restore_heads {
+        RaceViewBase::restore_race_disabled_heads(0, true);
     }
 }
 
@@ -1087,7 +1369,7 @@ pub fn race_model_index() -> i32 {
 
 pub fn update_live_follow_position_target(target: Vector3_t) {
     let config = Hachimi::instance().config.load();
-    if !config.windows.free_camera.enabled {
+    if !config.free_camera.enabled {
         return;
     }
 
@@ -1101,7 +1383,7 @@ pub fn update_live_follow_position_target(target: Vector3_t) {
     state.live_follow_precise_target = true;
     state.live_follow_timeline_updated = true;
     state.live_selfie_last_head_pos = state.live_selfie_head_pos;
-    update_live_follow_camera_locked(&mut state, &config.windows.free_camera, position_target);
+    update_live_follow_camera_locked(&mut state, &config.free_camera, position_target);
 }
 
 fn update_live_follow_camera_locked(
@@ -1139,7 +1421,7 @@ fn update_live_follow_camera_locked(
 
 pub fn refresh_paused_live_camera() {
     let config = Hachimi::instance().config.load();
-    if !config.windows.free_camera.enabled || config.windows.free_camera.selfie_use_head_transform {
+    if !config.free_camera.enabled || config.free_camera.selfie_use_head_transform {
         return;
     }
 
@@ -1238,7 +1520,7 @@ fn has_selfie_manual_input(state: &FreeCameraState) -> bool {
 
 pub fn update_live_head_part_target(target: Vector3_t) {
     let config = Hachimi::instance().config.load();
-    if !config.windows.free_camera.enabled || !config.windows.free_camera.selfie_use_head_transform {
+    if !config.free_camera.enabled || !config.free_camera.selfie_use_head_transform {
         return;
     }
 
@@ -1275,10 +1557,10 @@ pub fn update_live_director_follow_target(
     forward: Option<Vector3_t>,
 ) {
     let config = Hachimi::instance().config.load();
-    if !config.windows.free_camera.enabled {
+    if !config.free_camera.enabled {
         return;
     }
-    if config.windows.free_camera.selfie_use_head_transform {
+    if config.free_camera.selfie_use_head_transform {
         return;
     }
 
@@ -1288,7 +1570,7 @@ pub fn update_live_director_follow_target(
         .map(|value| value.normalized())
         .unwrap_or_else(|| rot.rotate_vec(Vec3::new(0.0, 0.0, 1.0)).normalized());
     let mut state = STATE.lock().unwrap();
-    state.set_scene(CameraScene::Live, &config.windows.free_camera);
+    state.set_scene(CameraScene::Live, &config.free_camera);
     if state.mode != FreeCameraMode::SelfieStick {
         return;
     }
@@ -1321,22 +1603,22 @@ pub fn update_live_director_follow_target(
             state.live_follow_position_target = Some(position_target);
         }
         state.live_selfie_last_head_pos = Some(head_pos);
-        update_live_follow_camera_locked(&mut state, &config.windows.free_camera, position_target);
+        update_live_follow_camera_locked(&mut state, &config.free_camera, position_target);
         return;
     }
     state.live_follow_position_target = Some(position_target);
     state.live_selfie_last_head_pos = Some(head_pos);
-    update_live_follow_camera_locked(&mut state, &config.windows.free_camera, position_target);
+    update_live_follow_camera_locked(&mut state, &config.free_camera, position_target);
 }
 
 pub fn update_live_head_follow(pos: Vector3_t, rot: Quaternion_t, forward: Option<Vector3_t>) {
     let config = Hachimi::instance().config.load();
-    if !config.windows.free_camera.enabled || !config.windows.free_camera.selfie_use_head_transform {
+    if !config.free_camera.enabled || !config.free_camera.selfie_use_head_transform {
         return;
     }
 
     let mut state = STATE.lock().unwrap();
-    state.set_scene(CameraScene::Live, &config.windows.free_camera);
+    state.set_scene(CameraScene::Live, &config.free_camera);
     if state.mode != FreeCameraMode::SelfieStick {
         return;
     }
@@ -1371,12 +1653,12 @@ pub fn update_first_person(
     forward: Option<Vector3_t>,
 ) {
     let config = Hachimi::instance().config.load();
-    if !config.windows.free_camera.enabled {
+    if !config.free_camera.enabled {
         return;
     }
 
     let mut state = STATE.lock().unwrap();
-    state.set_scene(scene, &config.windows.free_camera);
+    state.set_scene(scene, &config.free_camera);
     if state.mode != FreeCameraMode::FirstPerson {
         return;
     }
@@ -1410,12 +1692,12 @@ pub fn update_first_person(
 
 pub fn update_race_head_follow(pos: Vector3_t, rot: Quaternion_t) {
     let config = Hachimi::instance().config.load();
-    if !config.windows.free_camera.enabled || !config.windows.free_camera.selfie_use_head_transform {
+    if !config.free_camera.enabled || !config.free_camera.selfie_use_head_transform {
         return;
     }
 
     let mut state = STATE.lock().unwrap();
-    state.set_scene(CameraScene::Race, &config.windows.free_camera);
+    state.set_scene(CameraScene::Race, &config.free_camera);
     if state.mode != FreeCameraMode::SelfieStick {
         return;
     }
@@ -1443,7 +1725,7 @@ pub fn update_race_head_follow(pos: Vector3_t, rot: Quaternion_t) {
 
 pub fn update_race_target(index: i32, pos: Vector3_t, rot: Quaternion_t) {
     let config = Hachimi::instance().config.load();
-    if !config.windows.free_camera.enabled {
+    if !config.free_camera.enabled {
         return;
     }
 
@@ -1467,7 +1749,7 @@ pub fn update_race_target(index: i32, pos: Vector3_t, rot: Quaternion_t) {
     state.race_target_rot = Quat::from_quaternion(rot);
     state.race_target_seen = true;
 
-    if state.mode == FreeCameraMode::SelfieStick && !config.windows.free_camera.selfie_use_head_transform {
+    if state.mode == FreeCameraMode::SelfieStick && !config.free_camera.selfie_use_head_transform {
         update_race_follow_locked(&mut state);
     }
 }
@@ -1475,7 +1757,7 @@ pub fn update_race_target(index: i32, pos: Vector3_t, rot: Quaternion_t) {
 pub fn race_camera_pos(current: Vector3_t) -> Vector3_t {
     let config = Hachimi::instance().config.load();
     let mut state = STATE.lock().unwrap();
-    if state.mode == FreeCameraMode::SelfieStick && !config.windows.free_camera.selfie_use_head_transform {
+    if state.mode == FreeCameraMode::SelfieStick && !config.free_camera.selfie_use_head_transform {
         update_race_follow_locked(&mut state);
     }
     else if state.mode == FreeCameraMode::Free {
@@ -1525,114 +1807,142 @@ pub fn slerp_quaternion(a: Quaternion_t, b: Quaternion_t, t: f32) -> Quaternion_
         .to_quaternion()
 }
 
-pub fn on_window_input_lost() {
-    let mut state = match STATE.lock() {
+fn lock_state() -> std::sync::MutexGuard<'static, FreeCameraState> {
+    match STATE.lock() {
         Ok(state) => state,
         Err(poisoned) => {
             warn!("[free_camera] STATE mutex poisoned, recovering");
             poisoned.into_inner()
         },
-    };
+    }
+}
+
+pub fn on_window_input_lost() {
+    let mut state = lock_state();
     state.key_state = KeyState::default();
+    state.gamepad.axes = GamepadAxes::default();
+    state.gamepad.lb = false;
+    state.gamepad.rb = false;
+    state.gamepad.last_buttons = 0;
+    #[cfg(target_os = "android")]
+    {
+        state.android_gamepad.axes = GamepadAxes::default();
+        state.android_gamepad.key_buttons = 0;
+        state.android_gamepad.hat_buttons = 0;
+        state.android_gamepad.digital_lt = false;
+        state.android_gamepad.digital_rt = false;
+        state.touch_hold = TouchHoldState::default();
+    }
     state.right_mouse_down = false;
     state.last_mouse_pos = None;
 }
 
-pub fn on_windows_key(vk: u16, pressed: bool, repeat: bool) {
+pub fn on_key(key: RawKeybind, pressed: bool, repeat: bool) {
+    let config = Hachimi::instance().config.load();
+    let kb = &config.free_camera.keybinds;
+    if !pressed {
+        if !config.free_camera.enabled {
+            return;
+        }
+        let mut state = lock_state();
+        set_key_flag(&mut state.key_state, key, false, kb);
+        return;
+    }
+
     if !is_game_input_capture_active() {
         return;
     }
 
-    let config = Hachimi::instance().config.load();
-    let kb = &config.windows.free_camera.keybinds;
-    let mut state = STATE.lock().unwrap();
-    set_key_flag(&mut state.key_state, vk, pressed, kb);
+    let mut state = lock_state();
+    set_key_flag(&mut state.key_state, key, true, kb);
 
-    if !pressed || repeat {
+    if repeat {
         return;
     }
 
-    if vk == kb.reset {
-        state.reset_current_mode_camera(&config.windows.free_camera);
-    }
-    else if vk == kb.cycle_mode {
+    if key == kb.reset {
+        state.reset_current_mode_camera(&config.free_camera);
+    } else if key == kb.cycle_mode {
         cycle_mode_locked(&mut state);
-    }
-    else if vk == kb.reverse {
+    } else if key == kb.reverse {
         reverse_locked(&mut state);
-    }
-    else if vk == kb.target_previous {
+    } else if key == kb.target_previous {
         previous_target_locked(&mut state);
-    }
-    else if vk == kb.target_next {
+    } else if key == kb.target_next {
         next_target_locked(&mut state);
-    }
-    else if vk == kb.part_previous {
+    } else if key == kb.part_previous {
         previous_live_part_locked(&mut state);
-    }
-    else if vk == kb.part_next {
+    } else if key == kb.part_next {
         next_live_part_locked(&mut state);
     }
 }
 
-pub fn is_windows_key_bound(vk: u16) -> bool {
+pub fn is_key_bound(key: RawKeybind) -> bool {
     if !is_game_input_capture_active() {
         return false;
     }
 
     let config = Hachimi::instance().config.load();
-    let kb = &config.windows.free_camera.keybinds;
-    vk == kb.move_forward ||
-        vk == kb.move_back ||
-        vk == kb.move_left ||
-        vk == kb.move_right ||
-        vk == kb.move_down ||
-        vk == kb.move_up ||
-        vk == kb.look_up ||
-        vk == kb.look_down ||
-        vk == kb.look_left ||
-        vk == kb.look_right ||
-        vk == kb.fov_increase ||
-        vk == kb.fov_decrease ||
-        vk == kb.follow_offset_up ||
-        vk == kb.follow_offset_down ||
-        vk == kb.follow_offset_left ||
-        vk == kb.follow_offset_right ||
-        vk == kb.target_previous ||
-        vk == kb.target_next ||
-        vk == kb.part_previous ||
-        vk == kb.part_next ||
-        vk == kb.reset ||
-        vk == kb.cycle_mode ||
-        vk == kb.reverse
+    let kb = &config.free_camera.keybinds;
+    [
+        kb.move_forward,
+        kb.move_back,
+        kb.move_left,
+        kb.move_right,
+        kb.move_down,
+        kb.move_up,
+        kb.look_up,
+        kb.look_down,
+        kb.look_left,
+        kb.look_right,
+        kb.fov_increase,
+        kb.fov_decrease,
+        kb.follow_offset_up,
+        kb.follow_offset_down,
+        kb.follow_offset_left,
+        kb.follow_offset_right,
+        kb.target_previous,
+        kb.target_next,
+        kb.part_previous,
+        kb.part_next,
+        kb.reset,
+        kb.cycle_mode,
+        kb.reverse,
+    ].contains(&key)
 }
 
-fn set_key_flag(state: &mut KeyState, vk: u16, pressed: bool, kb: &FreeCameraKeybinds) {
-    if vk == kb.move_forward { state.forward = pressed; }
-    if vk == kb.move_back { state.back = pressed; }
-    if vk == kb.move_left { state.left = pressed; }
-    if vk == kb.move_right { state.right = pressed; }
-    if vk == kb.move_down { state.down = pressed; }
-    if vk == kb.move_up { state.up = pressed; }
-    if vk == kb.look_up { state.look_up = pressed; }
-    if vk == kb.look_down { state.look_down = pressed; }
-    if vk == kb.look_left { state.look_left = pressed; }
-    if vk == kb.look_right { state.look_right = pressed; }
-    if vk == kb.fov_increase { state.fov_increase = pressed; }
-    if vk == kb.fov_decrease { state.fov_decrease = pressed; }
-    if vk == kb.follow_offset_up { state.follow_offset_up = pressed; }
-    if vk == kb.follow_offset_down { state.follow_offset_down = pressed; }
-    if vk == kb.follow_offset_left { state.follow_offset_left = pressed; }
-    if vk == kb.follow_offset_right { state.follow_offset_right = pressed; }
+fn set_key_flag(state: &mut KeyState, key: RawKeybind, pressed: bool, kb: &FreeCameraKeybinds) {
+    if key == kb.move_forward { state.forward = pressed; }
+    if key == kb.move_back { state.back = pressed; }
+    if key == kb.move_left { state.left = pressed; }
+    if key == kb.move_right { state.right = pressed; }
+    if key == kb.move_down { state.down = pressed; }
+    if key == kb.move_up { state.up = pressed; }
+    if key == kb.look_up { state.look_up = pressed; }
+    if key == kb.look_down { state.look_down = pressed; }
+    if key == kb.look_left { state.look_left = pressed; }
+    if key == kb.look_right { state.look_right = pressed; }
+    if key == kb.fov_increase { state.fov_increase = pressed; }
+    if key == kb.fov_decrease { state.fov_decrease = pressed; }
+    if key == kb.follow_offset_up { state.follow_offset_up = pressed; }
+    if key == kb.follow_offset_down { state.follow_offset_down = pressed; }
+    if key == kb.follow_offset_left { state.follow_offset_left = pressed; }
+    if key == kb.follow_offset_right { state.follow_offset_right = pressed; }
 }
 
-pub fn wants_windows_input_capture() -> bool {
+pub fn wants_input_capture() -> bool {
     let config = Hachimi::instance().config.load();
-    if !config.windows.free_camera.enabled {
+    if !config.free_camera.enabled {
         return false;
     }
 
-    let state = STATE.lock().unwrap();
+    let state = lock_state();
+    if state.scene == CameraScene::Race
+        && (is_race_suppressed(&config.free_camera)
+            || RaceResultScene::is_active())
+    {
+        return false;
+    }
     state.right_mouse_down ||
         state.key_state.forward ||
         state.key_state.back ||
@@ -1652,6 +1962,235 @@ pub fn wants_windows_input_capture() -> bool {
         state.key_state.follow_offset_right
 }
 
+#[cfg(target_os = "android")]
+pub fn is_right_mouse_down() -> bool {
+    lock_state().right_mouse_down
+}
+
+#[cfg(target_os = "android")]
+pub fn on_android_gamepad_key(key_code: i32, pressed: bool) {
+    use crate::{
+        android::gui_impl::keymap,
+        il2cpp::hook::Unity_InputSystem::Gamepad::START
+    };
+
+    if !pressed && !Hachimi::instance().config.load().free_camera.enabled {
+        return;
+    }
+    if pressed && !is_game_input_capture_active() {
+        return;
+    }
+
+    let mut state = lock_state();
+    if pressed {
+        state.android_gamepad.seen = true;
+    }
+
+    match key_code {
+        keymap::KEYCODE_BUTTON_L2 => state.android_gamepad.digital_lt = pressed,
+        keymap::KEYCODE_BUTTON_R2 => state.android_gamepad.digital_rt = pressed,
+        _ => {
+            let mask = match key_code {
+                keymap::KEYCODE_BUTTON_A => BUTTON_SOUTH,
+                keymap::KEYCODE_BUTTON_B => BUTTON_EAST,
+                keymap::KEYCODE_BUTTON_X => BUTTON_WEST,
+                keymap::KEYCODE_BUTTON_Y => BUTTON_NORTH,
+                keymap::KEYCODE_BUTTON_L1 => LEFT_SHOULDER,
+                keymap::KEYCODE_BUTTON_R1 => RIGHT_SHOULDER,
+                keymap::KEYCODE_BUTTON_START => START,
+                keymap::KEYCODE_DPAD_UP => DPAD_UP,
+                keymap::KEYCODE_DPAD_DOWN => DPAD_DOWN,
+                keymap::KEYCODE_DPAD_LEFT => DPAD_LEFT,
+                keymap::KEYCODE_DPAD_RIGHT => DPAD_RIGHT,
+                _ => 0,
+            };
+            if mask != 0 {
+                if pressed {
+                    state.android_gamepad.key_buttons |= mask;
+                } else {
+                    state.android_gamepad.key_buttons &= !mask;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+#[allow(clippy::too_many_arguments)]
+pub fn on_android_gamepad_motion(
+    left_x: f32,
+    left_y: f32,
+    right_x: f32,
+    right_y: f32,
+    left_trigger: f32,
+    right_trigger: f32,
+    hat_x: f32,
+    hat_y: f32,
+) {
+    if !is_game_input_capture_active() {
+        return;
+    }
+
+    let mut hat_buttons = 0u16;
+    if hat_x < -0.5 {
+        hat_buttons |= DPAD_LEFT;
+    } else if hat_x > 0.5 {
+        hat_buttons |= DPAD_RIGHT;
+    }
+    if hat_y < -0.5 {
+        hat_buttons |= DPAD_UP;
+    } else if hat_y > 0.5 {
+        hat_buttons |= DPAD_DOWN;
+    }
+
+    let mut state = lock_state();
+    state.android_gamepad.seen = true;
+    state.android_gamepad.axes = GamepadAxes {
+        left_x,
+        left_y,
+        right_x,
+        right_y,
+        left_trigger,
+        right_trigger,
+    };
+    state.android_gamepad.hat_buttons = hat_buttons;
+}
+
+#[cfg(target_os = "android")]
+pub fn is_android_touch_controls_enabled() -> bool {
+    let config = Hachimi::instance().config.load();
+    if !config.free_camera.enabled || !config.free_camera.android_touch_controls {
+        return false;
+    }
+
+    match lock_state().scene {
+        CameraScene::Live => true,
+        CameraScene::Race => {
+            is_race_running() && !RaceResultScene::is_active()
+        }
+        CameraScene::None => false,
+    }
+}
+
+pub fn has_android_touch_controls() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        is_android_touch_controls_enabled()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        false
+    }
+}
+
+#[cfg(target_os = "android")]
+pub fn set_touch_control_rects(rects: TouchControlRects) {
+    *TOUCH_CONTROL_RECTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = rects;
+}
+
+#[cfg(target_os = "android")]
+pub fn eval_touch_hold_rect(x: f32, y: f32) -> (bool, TouchHoldState) {
+    TOUCH_CONTROL_RECTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .eval_hold(x, y)
+}
+
+#[cfg(target_os = "android")]
+pub fn set_touch_hold_state(hold: TouchHoldState) {
+    lock_state().touch_hold = hold;
+}
+
+#[cfg(target_os = "android")]
+pub fn touch_hold_state() -> TouchHoldState {
+    lock_state().touch_hold
+}
+
+#[cfg(target_os = "android")]
+pub fn on_touch_look(dx_dp: f32, dy_dp: f32) {
+    if !is_android_touch_controls_enabled() {
+        return;
+    }
+    let config = Hachimi::instance().config.load();
+    let speed = (config.free_camera.touch_sensitivity / 100.0) * 1.8;
+    let mut state = lock_state();
+    apply_look_delta_locked(&mut state, -dx_dp * speed, -dy_dp * speed, true);
+}
+
+#[cfg(target_os = "android")]
+pub fn on_touch_pinch(delta_dp: f32) {
+    if !is_android_touch_controls_enabled() {
+        return;
+    }
+    let mut state = lock_state();
+    change_fov_locked(&mut state, -delta_dp * 0.15);
+}
+
+#[cfg(target_os = "android")]
+pub fn touch_reset() {
+    if !is_android_touch_controls_enabled() {
+        return;
+    }
+    let config = Hachimi::instance().config.load();
+    lock_state().reset_with_config(&config.free_camera);
+}
+
+#[cfg(target_os = "android")]
+pub fn touch_cycle_mode() {
+    if !is_android_touch_controls_enabled() {
+        return;
+    }
+    let mut state = lock_state();
+    cycle_mode_locked(&mut state);
+}
+
+#[cfg(target_os = "android")]
+pub fn touch_reverse() {
+    if !is_android_touch_controls_enabled() {
+        return;
+    }
+    let mut state = lock_state();
+    reverse_locked(&mut state);
+}
+
+#[cfg(target_os = "android")]
+pub fn touch_previous_target() {
+    if !is_android_touch_controls_enabled() {
+        return;
+    }
+    let mut state = lock_state();
+    previous_target_locked(&mut state);
+}
+
+#[cfg(target_os = "android")]
+pub fn touch_next_target() {
+    if !is_android_touch_controls_enabled() {
+        return;
+    }
+    let mut state = lock_state();
+    next_target_locked(&mut state);
+}
+
+#[cfg(target_os = "android")]
+pub fn touch_previous_live_part() {
+    if !is_android_touch_controls_enabled() {
+        return;
+    }
+    let mut state = lock_state();
+    previous_live_part_locked(&mut state);
+}
+
+#[cfg(target_os = "android")]
+pub fn touch_next_live_part() {
+    if !is_android_touch_controls_enabled() {
+        return;
+    }
+    let mut state = lock_state();
+    next_live_part_locked(&mut state);
+}
+
 pub fn on_mouse_button(right_down: bool) {
     if !is_game_input_capture_active() {
         return;
@@ -1664,7 +2203,7 @@ pub fn on_mouse_button(right_down: bool) {
 
 pub fn on_mouse_move(x: i32, y: i32) {
     let config = Hachimi::instance().config.load();
-    if !config.windows.free_camera.enabled {
+    if !config.free_camera.enabled {
         return;
     }
 
@@ -1681,7 +2220,7 @@ pub fn on_mouse_move(x: i32, y: i32) {
     state.last_mouse_pos = Some((x, y));
     let dx = (x - last_x) as f32;
     let dy = (y - last_y) as f32;
-    let speed = config.windows.free_camera.mouse_speed / 100.0;
+    let speed = config.free_camera.mouse_speed / 100.0;
     apply_look_delta_locked(&mut state, -dx * speed, -dy * speed, true);
 }
 
@@ -1697,7 +2236,7 @@ pub fn on_mouse_wheel(delta: i16) {
 
 pub fn tick() {
     let config = Hachimi::instance().config.load();
-    let config = &config.windows.free_camera;
+    let config = &config.free_camera;
     let mut state = STATE.lock().unwrap();
 
     if RELOAD_CONFIG_REQUESTED.swap(false, Ordering::AcqRel) ||
@@ -1711,6 +2250,13 @@ pub fn tick() {
         return;
     }
     if !matches!(state.scene, CameraScene::Live | CameraScene::Race) {
+        state.last_tick = Instant::now();
+        return;
+    }
+    if state.scene == CameraScene::Race
+        && (is_race_suppressed(config)
+            || RaceResultScene::is_active())
+    {
         state.last_tick = Instant::now();
         return;
     }
@@ -1755,6 +2301,13 @@ fn apply_input_locked(
     vertical += (axes.right_trigger - axes.left_trigger) * config.gamepad_move_speed;
     look_x -= deadzone(axes.right_x, config.gamepad_deadzone) * config.gamepad_look_speed;
     look_y += deadzone(axes.right_y, config.gamepad_deadzone) * config.gamepad_look_speed;
+
+    #[cfg(target_os = "android")]
+    {
+        forward += bool_axis(state.touch_hold.forward, state.touch_hold.back);
+        side += bool_axis(state.touch_hold.left, state.touch_hold.right);
+        vertical += bool_axis(state.touch_hold.up, state.touch_hold.down);
+    }
 
     if state.gamepad.lb {
         change_fov_locked(state, 0.5 * move_step.max(0.1));
@@ -1823,7 +2376,7 @@ fn move_forward_locked(state: &mut FreeCameraState, amount: f32) {
             state.camera_look_at = state.camera_look_at + dir * amount;
         },
         FreeCameraMode::SelfieStick => {
-            let head_selfie = Hachimi::instance().config.load().windows.free_camera.selfie_use_head_transform;
+            let head_selfie = Hachimi::instance().config.load().free_camera.selfie_use_head_transform;
             if state.scene == CameraScene::Live {
                 state.live_follow_offset.z -= amount / 2.0;
             }
@@ -1853,7 +2406,7 @@ fn move_side_locked(state: &mut FreeCameraState, amount: f32) {
             state.camera_look_at = state.camera_look_at + dir * amount;
         },
         FreeCameraMode::SelfieStick => {
-            let head_selfie = Hachimi::instance().config.load().windows.free_camera.selfie_use_head_transform;
+            let head_selfie = Hachimi::instance().config.load().free_camera.selfie_use_head_transform;
             if state.scene == CameraScene::Live && !head_selfie {
                 state.live_follow_lookat_offset.x += amount;
             }
@@ -1872,7 +2425,7 @@ fn move_vertical_locked(state: &mut FreeCameraState, amount: f32) {
             state.camera_look_at.y += amount;
         },
         FreeCameraMode::SelfieStick => {
-            let head_selfie = Hachimi::instance().config.load().windows.free_camera.selfie_use_head_transform;
+            let head_selfie = Hachimi::instance().config.load().free_camera.selfie_use_head_transform;
             if state.scene == CameraScene::Live && !head_selfie {
                 state.live_follow_lookat_offset.y += amount / 2.0;
             }
@@ -2094,8 +2647,28 @@ fn next_live_part_locked(state: &mut FreeCameraState) {
     }
 }
 
+fn current_platform_gamepad_state(_state: &FreeCameraState) -> Option<GamepadSnapshot> {
+    #[cfg(target_os = "android")]
+    {
+        if _state.android_gamepad.seen {
+            let gp = _state.android_gamepad;
+            return Some(GamepadSnapshot {
+                buttons: gp.key_buttons | gp.hat_buttons,
+                left_trigger: if gp.digital_lt { gp.axes.left_trigger.max(1.0) } else { gp.axes.left_trigger },
+                right_trigger: if gp.digital_rt { gp.axes.right_trigger.max(1.0) } else { gp.axes.right_trigger },
+                left_x: gp.axes.left_x,
+                left_y: gp.axes.left_y,
+                right_x: gp.axes.right_x,
+                right_y: gp.axes.right_y,
+            });
+        }
+    }
+
+    current_gamepad_state()
+}
+
 fn poll_unity_gamepad_locked(state: &mut FreeCameraState, config: &FreeCameraConfig) {
-    let Some(gamepad) = current_gamepad_state() else {
+    let Some(gamepad) = current_platform_gamepad_state(state) else {
         state.gamepad.axes = GamepadAxes::default();
         state.gamepad.lb = false;
         state.gamepad.rb = false;

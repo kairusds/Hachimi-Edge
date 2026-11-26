@@ -32,6 +32,23 @@ pub const KEYCODE_MINUS: jint = 69;
 pub const KEYCODE_PERIOD: jint = 56;
 pub const KEYCODE_PLUS: jint = 81;
 pub const KEYCODE_EQUALS: jint = 70;
+pub const KEYCODE_APOSTROPHE: jint = 75;
+pub const KEYCODE_ALT_LEFT: jint = 57;
+pub const KEYCODE_ALT_RIGHT: jint = 58;
+pub const KEYCODE_SHIFT_LEFT: jint = 59;
+pub const KEYCODE_SHIFT_RIGHT: jint = 60;
+pub const KEYCODE_CTRL_LEFT: jint = 113;
+pub const KEYCODE_CTRL_RIGHT: jint = 114;
+pub const KEYCODE_BUTTON_A: jint = 96;
+pub const KEYCODE_BUTTON_B: jint = 97;
+pub const KEYCODE_BUTTON_X: jint = 99;
+pub const KEYCODE_BUTTON_Y: jint = 100;
+pub const KEYCODE_BUTTON_L1: jint = 102;
+pub const KEYCODE_BUTTON_R1: jint = 103;
+pub const KEYCODE_BUTTON_L2: jint = 104;
+pub const KEYCODE_BUTTON_R2: jint = 105;
+pub const KEYCODE_BUTTON_START: jint = 108;
+pub const KEYCODE_BUTTON_SELECT: jint = 109;
 pub const KEYCODE_0: jint = 7;
 pub const KEYCODE_1: jint = 8;
 pub const KEYCODE_2: jint = 9;
@@ -205,6 +222,12 @@ pub fn keycode_display_label(keycode: i32) -> String {
         (KEYCODE_PERIOD, "key_names.period"),
         (KEYCODE_PLUS, "key_names.plus"),
         (KEYCODE_EQUALS, "key_names.equals"),
+        (KEYCODE_ALT_LEFT, "key_names.alt"),
+        (KEYCODE_ALT_RIGHT, "key_names.alt"),
+        (KEYCODE_SHIFT_LEFT, "key_names.shift"),
+        (KEYCODE_SHIFT_RIGHT, "key_names.shift"),
+        (KEYCODE_CTRL_LEFT, "key_names.ctrl"),
+        (KEYCODE_CTRL_RIGHT, "key_names.ctrl"),
     ];
 
     if let Some((_, key_translation_str)) = name_map.iter().find(|(k, _)| *k == keycode) {
@@ -212,6 +235,7 @@ pub fn keycode_display_label(keycode: i32) -> String {
     }
 
     match keycode {
+        KEYCODE_APOSTROPHE => "'".to_owned(),
         KEYCODE_0..=KEYCODE_9 => {
             format!("{}", keycode - KEYCODE_0)
         }

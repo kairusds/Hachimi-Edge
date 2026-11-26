@@ -376,15 +376,18 @@ race_stat_hud:
 
 free_camera:
   settings_title: "Free Camera Settings"
-  section_general: "General"
-  section_live: "Live Theater"
-  section_race: "Race"
-  section_keybinds: "Windows keybinds"
+  section_general: "\uf013 General"
+  section_live: "\uf130 Live"
+  section_race: "\uf11e Race"
+  section_keybinds: "\uf11c Keybinds"
   remove_camera_effects: "Remove camera effects"
   live_remove_screen_effects: "Remove screen effects"
   live_disable_character_teleport: "Disable character teleport"
   live_force_all_characters_visible: "Always show all characters"
   show_overlay: "Show switch overlay"
+  touch_controls_toggle: "\uf085 Freecam"
+  android_controls_button: "Touch controls"
+  touch_sensitivity: "Touch look around sensitivity"
   selfie_use_head_transform: "Use selfie stick in Follow Character"
   mode: "Mode"
   mode_free: "Free Move"
@@ -410,6 +413,7 @@ free_camera:
   live_follow_smooth_pos_step: "Live position smoothing"
   live_first_person_offset: "Live first-person offset"
   race_target_index: "Race target index (-1 = auto)"
+  reset_on_race_end: "Reset on race finish"
   race_follow_offset: "Race follow offset"
   race_follow_distance: "Race follow distance"
   race_first_person_lookat_offset: "Race look-at offset"
@@ -481,6 +485,14 @@ free_camera:
     * **D-Pad Left:** Previous target *(Follow Camera & First Person)*
     * **D-Pad Up:** Next body part *(Follow Camera only)*
     * **D-Pad Down:** Previous body Part *(Follow Camera only)*
+
+    ---
+
+    ## Touch Controls (Android)
+    Enable **Freecam touch controls** in Free Camera Settings to show the top **Freecam** toggle button and enable touch gestures:
+    * **1-Finger Drag:** Look around
+    * **2-Finger Pinch:** Increase / decrease FOV
+    * **On-screen D-Pad & Up / Down:** Move camera (supports simultaneous drag-look and multi-touch hold)
 
 excludes_editor:
   title: "Excludes Editor"

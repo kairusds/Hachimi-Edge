@@ -258,6 +258,30 @@ pub fn umamusume_enum_options(class_name: &std::ffi::CStr) -> Vec<String> {
     options
 }
 
+pub fn vec3_add(a: Vector3_t, b: Vector3_t) -> Vector3_t {
+    Vector3_t {
+        x: a.x + b.x,
+        y: a.y + b.y,
+        z: a.z + b.z,
+    }
+}
+
+pub fn vec3_sub(a: Vector3_t, b: Vector3_t) -> Vector3_t {
+    Vector3_t {
+        x: a.x - b.x,
+        y: a.y - b.y,
+        z: a.z - b.z,
+    }
+}
+
+pub fn vec3_len_sq(v: Vector3_t) -> f32 {
+    v.x * v.x + v.y * v.y + v.z * v.z
+}
+
+pub fn vec3_dist_sq(a: Vector3_t, b: Vector3_t) -> f32 {
+    vec3_len_sq(vec3_sub(a, b))
+}
+
 const FONT_PATH_ENTRY: &str = "font_path.txt";
 #[cfg(target_os = "android")]
 const INCLUDE_ENTRY: &str = "includes_android";

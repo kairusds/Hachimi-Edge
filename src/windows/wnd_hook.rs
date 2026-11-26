@@ -22,7 +22,7 @@ use windows::{core::{w, BOOL, HSTRING}, Win32::{
 }};
 
 use crate::{
-    core::{game::Region, gui, Gui, Hachimi},
+    core::{free_camera, game::Region, gui, Gui, Hachimi},
     il2cpp::{
         hook::{
             umamusume::{GameSystem, Screen as GallopScreen, StandaloneWindowResize, UIManager, RaceManagerReplayBase},
@@ -34,7 +34,7 @@ use crate::{
     windows::utils
 };
 
-use super::{free_camera, gui_impl::input, discord, smtc, taskbar, webview};
+use super::{gui_impl::input, discord, smtc, taskbar, webview};
 
 static TARGET_HWND: AtomicIsize = AtomicIsize::new(0);
 static ALT_ENTER_PRESSED: AtomicBool = AtomicBool::new(false);
@@ -555,8 +555,8 @@ extern "system" fn wnd_proc(hwnd: HWND, umsg: c_uint, wparam: WPARAM, lparam: LP
             }
 
             if !Gui::is_gui_input_active_atomic() {
-                free_camera::on_windows_key(current_key, true, repeat);
-                if free_camera::is_windows_key_bound(current_key) {
+                free_camera::on_key(current_key, true, repeat);
+                if free_camera::is_key_bound(current_key) {
                     return LRESULT(0);
                 }
             }
@@ -564,8 +564,8 @@ extern "system" fn wnd_proc(hwnd: HWND, umsg: c_uint, wparam: WPARAM, lparam: LP
         WM_KEYUP | WM_SYSKEYUP => {
             let current_key = wparam.0 as u16;
             if !Gui::is_gui_input_active_atomic() {
-                free_camera::on_windows_key(current_key, false, false);
-                if free_camera::is_windows_key_bound(current_key) {
+                free_camera::on_key(current_key, false, false);
+                if free_camera::is_key_bound(current_key) {
                     return LRESULT(0);
                 }
             }
@@ -591,7 +591,7 @@ extern "system" fn wnd_proc(hwnd: HWND, umsg: c_uint, wparam: WPARAM, lparam: LP
                 let x = (lparam.0 & 0xffff) as i16 as i32;
                 let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
                 free_camera::on_mouse_move(x, y);
-                if free_camera::wants_windows_input_capture() {
+                if free_camera::wants_input_capture() {
                     return LRESULT(0);
                 }
             }
