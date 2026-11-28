@@ -10,6 +10,12 @@ use once_cell::sync::Lazy;
 use rust_i18n::t;
 use serde::{Deserialize, Serialize};
 
+#[cfg(target_os = "android")]
+use crate::{
+    android::sensor::{self, SensorAvailability, SensorKind},
+    core::gui::Gui,
+    il2cpp::hook::UnityEngine_CoreModule::Screen,
+};
 use crate::{
     core::{gui::RawKeybind, Hachimi},
     il2cpp::{
@@ -107,6 +113,15 @@ impl Default for FreeCameraMode {
     fn default() -> Self {
         Self::Free
     }
+}
+
+#[cfg(target_os = "android")]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+pub enum FreeCameraLookaroundMode {
+    #[default]
+    Default,
+    Gyroscope,
+    Accelerometer,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize)]
@@ -233,6 +248,16 @@ pub struct FreeCameraConfig {
     pub android_touch_controls: bool,
     #[cfg(target_os = "android")]
     pub touch_sensitivity: f32,
+    #[cfg(target_os = "android")]
+    pub lookaround_mode: FreeCameraLookaroundMode,
+    #[cfg(target_os = "android")]
+    pub gyro_sensitivity: f32,
+    #[cfg(target_os = "android")]
+    pub gyro_deadzone: f32,
+    #[cfg(target_os = "android")]
+    pub accelero_sensitivity: f32,
+    #[cfg(target_os = "android")]
+    pub accelero_deadzone: f32,
     pub reset_on_race_end: bool,
     pub selfie_use_head_transform: bool,
     pub live_selfie_horizontal_stabilization: f32,
@@ -275,6 +300,16 @@ impl Default for FreeCameraConfig {
             android_touch_controls: false,
             #[cfg(target_os = "android")]
             touch_sensitivity: 10.0,
+            #[cfg(target_os = "android")]
+            lookaround_mode: FreeCameraLookaroundMode::Default,
+            #[cfg(target_os = "android")]
+            gyro_sensitivity: 10.0,
+            #[cfg(target_os = "android")]
+            gyro_deadzone: 0.015,
+            #[cfg(target_os = "android")]
+            accelero_sensitivity: 10.0,
+            #[cfg(target_os = "android")]
+            accelero_deadzone: 0.08,
             reset_on_race_end: false,
             selfie_use_head_transform: false,
             live_selfie_horizontal_stabilization: 0.0,
@@ -721,6 +756,8 @@ struct FreeCameraState {
     android_gamepad: AndroidGamepadInput,
     #[cfg(target_os = "android")]
     touch_hold: TouchHoldState,
+    #[cfg(target_os = "android")]
+    sensor_reset_baseline: bool,
     right_mouse_down: bool,
     last_mouse_pos: Option<(i32, i32)>,
     last_tick: Instant,
@@ -778,6 +815,8 @@ impl FreeCameraState {
             android_gamepad: AndroidGamepadInput::default(),
             #[cfg(target_os = "android")]
             touch_hold: TouchHoldState::default(),
+            #[cfg(target_os = "android")]
+            sensor_reset_baseline: true,
             right_mouse_down: false,
             last_mouse_pos: None,
             last_tick: Instant::now(),
@@ -832,6 +871,7 @@ impl FreeCameraState {
         #[cfg(target_os = "android")]
         {
             self.android_gamepad = AndroidGamepadInput::default();
+            self.sensor_reset_baseline = true;
         }
         self.right_mouse_down = false;
         self.last_mouse_pos = None;
@@ -852,6 +892,10 @@ impl FreeCameraState {
         self.race_fov = config.race_fov;
         self.camera_rotation = None;
         self.key_state = KeyState::default();
+        #[cfg(target_os = "android")]
+        {
+            self.sensor_reset_baseline = true;
+        }
         self.right_mouse_down = false;
         self.last_mouse_pos = None;
 
@@ -2109,11 +2153,29 @@ pub fn touch_hold_state() -> TouchHoldState {
 }
 
 #[cfg(target_os = "android")]
+pub fn android_sensor_availability() -> SensorAvailability {
+    sensor::availability()
+}
+
+#[cfg(target_os = "android")]
+pub fn effective_lookaround_mode(mode: FreeCameraLookaroundMode) -> FreeCameraLookaroundMode {
+    let avail = sensor::availability();
+    match mode {
+        FreeCameraLookaroundMode::Gyroscope if avail.has_gyroscope => FreeCameraLookaroundMode::Gyroscope,
+        FreeCameraLookaroundMode::Accelerometer if avail.has_accelerometer => FreeCameraLookaroundMode::Accelerometer,
+        _ => FreeCameraLookaroundMode::Default,
+    }
+}
+
+#[cfg(target_os = "android")]
 pub fn on_touch_look(dx_dp: f32, dy_dp: f32) {
     if !is_android_touch_controls_enabled() {
         return;
     }
     let config = Hachimi::instance().config.load();
+    if effective_lookaround_mode(config.free_camera.lookaround_mode) != FreeCameraLookaroundMode::Default {
+        return;
+    }
     let speed = (config.free_camera.touch_sensitivity / 100.0) * 1.8;
     let mut state = lock_state();
     apply_look_delta_locked(&mut state, -dx_dp * speed, -dy_dp * speed, true);
@@ -2247,9 +2309,13 @@ pub fn tick() {
     }
     state.last_enabled = config.enabled;
     if !config.enabled {
+        #[cfg(target_os = "android")]
+        sensor::deactivate();
         return;
     }
     if !matches!(state.scene, CameraScene::Live | CameraScene::Race) {
+        #[cfg(target_os = "android")]
+        sensor::deactivate();
         state.last_tick = Instant::now();
         return;
     }
@@ -2257,6 +2323,8 @@ pub fn tick() {
         && (is_race_suppressed(config)
             || RaceResultScene::is_active())
     {
+        #[cfg(target_os = "android")]
+        sensor::deactivate();
         state.last_tick = Instant::now();
         return;
     }
@@ -2269,6 +2337,43 @@ pub fn tick() {
     }
 
     poll_unity_gamepad_locked(&mut state, config);
+
+    #[cfg(target_os = "android")]
+    {
+        let sensor_params = if Gui::is_gui_input_active_atomic() {
+            None
+        } else {
+            match effective_lookaround_mode(config.lookaround_mode) {
+                FreeCameraLookaroundMode::Gyroscope => Some((
+                    SensorKind::Gyroscope,
+                    config.gyro_sensitivity,
+                    config.gyro_deadzone,
+                )),
+                FreeCameraLookaroundMode::Accelerometer => Some((
+                    SensorKind::Accelerometer,
+                    config.accelero_sensitivity,
+                    config.accelero_deadzone,
+                )),
+                FreeCameraLookaroundMode::Default => None,
+            }
+        };
+        if let Some((kind, sensitivity, deadzone)) = sensor_params {
+            let reset_baseline = state.sensor_reset_baseline;
+            state.sensor_reset_baseline = false;
+            let (yaw_delta, pitch_delta) = sensor::poll_look_delta(
+                kind,
+                Screen::get_orientation(),
+                sensitivity,
+                deadzone,
+                reset_baseline,
+            );
+            if yaw_delta != 0.0 || pitch_delta != 0.0 {
+                apply_look_delta_locked(&mut state, yaw_delta, pitch_delta, true);
+            }
+        } else {
+            sensor::deactivate();
+        }
+    }
 
     let now = Instant::now();
     let delta = now.duration_since(state.last_tick).as_secs_f32();

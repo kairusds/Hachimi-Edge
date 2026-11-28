@@ -17,6 +17,9 @@ impl_addr_wrapper_fn!(get_height, GET_HEIGHT_ADDR, i32,);
 static mut GET_FULLSCREEN_ADDR: usize = 0;
 impl_addr_wrapper_fn!(get_fullScreen, GET_FULLSCREEN_ADDR, bool,);
 
+#[cfg(target_os = "android")]
+def_method_wrapper_fn!(get_orientation, GET_ORIENTATION_ADDR, ScreenOrientation,);
+
 #[cfg(target_os = "windows")]
 pub fn apply_auto_full_screen(mut width: i32, mut height: i32) -> bool {
     let windows_config = &Hachimi::instance().config.load().windows;
@@ -102,5 +105,9 @@ pub fn init(UnityEngine_CoreModule: *const Il2CppImage) {
         GET_WIDTH_ADDR = il2cpp_resolve_icall(c"UnityEngine.Screen::get_width()".as_ptr());
         GET_HEIGHT_ADDR = il2cpp_resolve_icall(c"UnityEngine.Screen::get_height()".as_ptr());
         GET_FULLSCREEN_ADDR = il2cpp_resolve_icall(c"UnityEngine.Screen::get_fullScreen()".as_ptr());
+        #[cfg(target_os = "android")]
+        {
+            GET_ORIENTATION_ADDR = get_method_addr(Screen, c"get_orientation", 0);
+        }
     }
 }

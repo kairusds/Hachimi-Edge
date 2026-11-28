@@ -8727,6 +8727,72 @@ impl FreeCameraSettingsWindow {
                 ui.end_row();
             }
 
+            #[cfg(target_os = "android")]
+            {
+                let avail = free_camera::android_sensor_availability();
+
+                if should_show_option(search, &t!("free_camera.lookaround_mode")) {
+                    use super::free_camera::FreeCameraLookaroundMode;
+
+                    let has_any_sensor = avail.has_gyroscope || avail.has_accelerometer;
+                    cfg.lookaround_mode = free_camera::effective_lookaround_mode(cfg.lookaround_mode);
+
+                    let default_label = t!("default");
+                    let gyro_label = avail.has_gyroscope.then(|| t!("gyroscope"));
+                    let accel_label = avail.has_accelerometer.then(|| t!("accelerometer"));
+
+                    let mut choices = [(FreeCameraLookaroundMode::Default, default_label.as_ref()); 3];
+                    let mut len = 1usize;
+                    if let Some(label) = gyro_label.as_deref() {
+                        choices[len] = (FreeCameraLookaroundMode::Gyroscope, label);
+                        len += 1;
+                    }
+                    if let Some(label) = accel_label.as_deref() {
+                        choices[len] = (FreeCameraLookaroundMode::Accelerometer, label);
+                        len += 1;
+                    }
+
+                    ui.label(t!("free_camera.lookaround_mode"));
+                    ui.add_enabled_ui(has_any_sensor, |ui| {
+                        Gui::run_combo(
+                            ui,
+                            "free_camera_lookaround_mode",
+                            &mut cfg.lookaround_mode,
+                            &choices[..len],
+                        );
+                    });
+                    ui.end_row();
+                }
+
+                if avail.has_gyroscope {
+                    if should_show_option(search, &t!("free_camera.gyro_sensitivity")) {
+                        ui.label(t!("free_camera.gyro_sensitivity"));
+                        ui.add(egui::Slider::new(&mut cfg.gyro_sensitivity, 1.0..=100.0).step_by(0.5));
+                        ui.end_row();
+                    }
+
+                    if should_show_option(search, &t!("free_camera.gyro_deadzone")) {
+                        ui.label(t!("free_camera.gyro_deadzone"));
+                        ui.add(egui::Slider::new(&mut cfg.gyro_deadzone, 0.0..=0.5).step_by(0.005));
+                        ui.end_row();
+                    }
+                }
+
+                if avail.has_accelerometer {
+                    if should_show_option(search, &t!("free_camera.accelero_sensitivity")) {
+                        ui.label(t!("free_camera.accelero_sensitivity"));
+                        ui.add(egui::Slider::new(&mut cfg.accelero_sensitivity, 1.0..=100.0).step_by(0.5));
+                        ui.end_row();
+                    }
+
+                    if should_show_option(search, &t!("free_camera.accelero_deadzone")) {
+                        ui.label(t!("free_camera.accelero_deadzone"));
+                        ui.add(egui::Slider::new(&mut cfg.accelero_deadzone, 0.0..=0.5).step_by(0.005));
+                        ui.end_row();
+                    }
+                }
+            }
+
             if should_show_option(search, &t!("free_camera.selfie_use_head_transform")) {
                 ui.label(t!("free_camera.selfie_use_head_transform"));
                 ui.checkbox(&mut cfg.selfie_use_head_transform, "");
