@@ -377,7 +377,7 @@ fn timeline_for_director(director: *mut Il2CppObject) -> *mut Il2CppObject {
 }
 
 pub fn for_timeline(timeline: *mut Il2CppObject) -> *mut Il2CppObject {
-    if !timeline.is_null() {
+    if Hachimi::instance().game.region == Region::Japan && !timeline.is_null() {
         for candidate in [get_subInstance(), get_mainInstance()] {
             if timeline_for_director(candidate) == timeline {
                 return candidate;
@@ -388,16 +388,18 @@ pub fn for_timeline(timeline: *mut Il2CppObject) -> *mut Il2CppObject {
 }
 
 pub fn has_other_live_timeline(dying_timeline: *mut Il2CppObject) -> bool {
-    let main = get_mainInstance();
-    let sub = get_subInstance();
-    if !main.is_null() || !sub.is_null() {
-        for candidate in [sub, main] {
-            let tl = timeline_for_director(candidate);
-            if !tl.is_null() && tl != dying_timeline {
-                return true;
+    if Hachimi::instance().game.region == Region::Japan {
+        let main = get_mainInstance();
+        let sub = get_subInstance();
+        if !main.is_null() || !sub.is_null() {
+            for candidate in [sub, main] {
+                let tl = timeline_for_director(candidate);
+                if !tl.is_null() && tl != dying_timeline {
+                    return true;
+                }
             }
+            return false;
         }
-        return false;
     }
     let current = instance();
     let tl = timeline_for_director(current);
@@ -406,13 +408,15 @@ pub fn has_other_live_timeline(dying_timeline: *mut Il2CppObject) -> bool {
 
 fn active_instance() -> *mut Il2CppObject {
     let director = ACTIVE_DIRECTOR.load(Ordering::Acquire) as *mut Il2CppObject;
-    if !director.is_null() {
-        if !get__isDestroyed(director) {
+    if !director.is_null() && !get__isDestroyed(director) {
+        if Hachimi::instance().game.region == Region::Japan {
             let sub = get_subInstance();
             let main = get_mainInstance();
             if [sub, main].contains(&director) || (sub.is_null() && main.is_null() && director == instance()) {
                 return director;
             }
+        } else if director == instance() {
+            return director;
         }
     }
     instance()
@@ -901,11 +905,11 @@ fn debug_log_live_camera_state(director: *mut Il2CppObject) {
     } else {
         (false, false)
     };
-    let is_sub = !get_subInstance().is_null() && director == get_subInstance();
-    let use_sub = if Hachimi::instance().game.region == Region::Japan {
-        get_UseSubInstance()
+    let (is_sub, use_sub) = if Hachimi::instance().game.region == Region::Japan {
+        let sub = get_subInstance();
+        (!sub.is_null() && director == sub, get_UseSubInstance())
     } else {
-        false
+        (false, false)
     };
     let fade_color = LiveFadeController::color(get__fadeController(director));
 
