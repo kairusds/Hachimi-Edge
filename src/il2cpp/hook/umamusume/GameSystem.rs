@@ -3,7 +3,7 @@ use crate::{
     core::{Hachimi, live_utils, free_camera::{self, CameraScene}, gui::{GameOpts, GAME_OPTS_CACHE}, game::Region},
     il2cpp::{
         sql::{get_champions_resources, get_champions_live_max_year},
-        symbols::{IEnumerator, MoveNextFn, SingletonLike, get_method_addr},
+        symbols::{IEnumerator, MoveNextFn, SingletonLike, get_field_from_name, get_method_addr},
         types::*, utils::umamusume_enum_options
     }
 };
@@ -12,7 +12,7 @@ use super::Director;
 // pub static GAME_INITIALIZED: AtomicBool = AtomicBool::new(false);
 
 use super::GraphicSettings::{self, MsaaQuality};
-use super::{HorseRaceInfo, RaceManagerReplayBase};
+use super::{HorseRaceInfo, RaceManagerReplayBase, SceneManager};
 
 static mut CLASS: *mut Il2CppClass = 0 as _;
 pub fn class() -> *mut Il2CppClass {
@@ -28,6 +28,7 @@ pub fn instance() -> *mut Il2CppObject {
 
 static mut SOFTWARERESET_ADDR: usize = 0;
 impl_addr_wrapper_fn!(SoftwareReset, SOFTWARERESET_ADDR, (), this: *mut Il2CppObject);
+def_field_object_accessors!(get get__sceneManagerInstance, _SCENEMANAGERINSTANCE_FIELD, Il2CppObject);
 
 type GameSystemUpdateFn = extern "C" fn(this: *mut Il2CppObject);
 fn apply_free_camera_live_pause_request() {
@@ -54,6 +55,7 @@ extern "C" fn GameSystem_Update(this: *mut Il2CppObject) {
     }
 
     get_orig_fn!(GameSystem_Update, GameSystemUpdateFn)(this);
+    SceneManager::refresh_scene_id_cache(get__sceneManagerInstance(this));
 }
 
 type GameSystemLateUpdateFn = extern "C" fn(this: *mut Il2CppObject);
@@ -157,6 +159,7 @@ pub fn init(umamusume: *const Il2CppImage) {
     unsafe {
         CLASS = GameSystem;
         SOFTWARERESET_ADDR = get_method_addr(GameSystem, c"SoftwareReset", 0);
+        _SCENEMANAGERINSTANCE_FIELD = get_field_from_name(GameSystem, c"_sceneManagerInstance");
     }
 
     let GameSystem_Update_addr = get_method_addr(GameSystem, c"Update", 0);
