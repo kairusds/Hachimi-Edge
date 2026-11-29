@@ -2,21 +2,28 @@ use std::{os::raw::c_uint, ptr, sync::{Arc, atomic::{self, AtomicBool, AtomicI32
 
 use rust_i18n::t;
 use windows::{core::{w, BOOL, HSTRING}, Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
-    Graphics::Gdi::{RedrawWindow, RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW},
-    System::{LibraryLoader::GetModuleHandleW, Threading::{GetCurrentProcessId, GetCurrentThreadId}},
+    Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+    Graphics::Gdi::{ClientToScreen, RedrawWindow, RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW},
+    System::{
+        LibraryLoader::GetModuleHandleW,
+        SystemServices::MK_RBUTTON,
+        Threading::{GetCurrentProcessId, GetCurrentThreadId},
+    },
     UI::{
-        Input::{Ime::ISC_SHOWUICOMPOSITIONWINDOW, KeyboardAndMouse::VK_RETURN},
+        Input::{
+            Ime::ISC_SHOWUICOMPOSITIONWINDOW,
+            KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON, VK_RETURN},
+        },
         WindowsAndMessaging::{
-            CallNextHookEx, CallWindowProcW, DefWindowProcW, EnumWindows, GetClassNameW, GetClientRect, GetForegroundWindow, GetWindowLongPtrW,
-            GetWindowRect, GetWindowThreadProcessId, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW,
+            CallNextHookEx, CallWindowProcW, ClipCursor, DefWindowProcW, EnumWindows, GetClassNameW, GetClientRect, GetCursor, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW,
+            GetWindowRect, GetWindowThreadProcessId, LoadCursorW, PostMessageW, SetCursor, SetCursorPos, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW,
             UnhookWindowsHookEx, SetWindowTextW,
-            GWLP_WNDPROC, HCBT_CREATEWND, HCBT_MINMAX, HHOOK, SW_RESTORE, WH_CBT, WM_CLOSE, WM_KEYDOWN, WM_SYSKEYDOWN, WNDPROC,
+            GWLP_WNDPROC, HCBT_CREATEWND, HCBT_MINMAX, HHOOK, HTCLIENT, IDC_ARROW, SM_SWAPBUTTON, SW_RESTORE, WH_CBT, WM_CLOSE, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_SYSKEYDOWN, WNDPROC,
             WM_IME_SETCONTEXT, WM_IME_NOTIFY, WM_ACTIVATE, WA_INACTIVE, GWL_STYLE, SIZE_MAXIMIZED,
             SIZE_MINIMIZED,
             SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_ENTERSIZEMOVE,
-            WM_EXITSIZEMOVE, WM_KEYUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVING, WM_RBUTTONDOWN,
-            WM_RBUTTONUP, WM_SIZE, WM_SIZING, WM_SYSKEYUP, WM_INPUT, WINDOW_LONG_PTR_INDEX, WS_MAXIMIZEBOX
+            WM_EXITSIZEMOVE, WM_KEYUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVING, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN,
+            WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_SIZING, WM_SYSKEYUP, WM_INPUT, WINDOW_LONG_PTR_INDEX, WS_MAXIMIZEBOX
         },
     }
 }};
@@ -50,6 +57,112 @@ static FREEFORM_LANDSCAPE_CLOSE_IN_PROGRESS: AtomicBool = AtomicBool::new(false)
 static SET_WINDOW_LONG_PTR_W_HOOK_ID: AtomicBool = AtomicBool::new(false);
 static SET_WINDOW_LONG_PTR_A_HOOK_ID: AtomicBool = AtomicBool::new(true);
 static WND_HOOK_INIT_DONE: AtomicBool = AtomicBool::new(false);
+static FREE_CAMERA_CURSOR_LOCKED: AtomicBool = AtomicBool::new(false);
+static SAVED_CURSOR_X: AtomicI32 = AtomicI32::new(0);
+static SAVED_CURSOR_Y: AtomicI32 = AtomicI32::new(0);
+static LOCK_CENTER_X: AtomicI32 = AtomicI32::new(0);
+static LOCK_CENTER_Y: AtomicI32 = AtomicI32::new(0);
+
+fn is_secondary_mouse_down() -> bool {
+    unsafe {
+        let vk = if GetSystemMetrics(SM_SWAPBUTTON) != 0 {
+            VK_LBUTTON
+        } else {
+            VK_RBUTTON
+        };
+        GetAsyncKeyState(vk.0 as i32) < 0
+    }
+}
+
+fn enter_free_camera_mouse_look(hwnd: HWND) {
+    if FREE_CAMERA_CURSOR_LOCKED.load(atomic::Ordering::Acquire) {
+        unsafe { SetCursor(None); }
+        return;
+    }
+
+    let mut saved = POINT::default();
+    if unsafe { GetCursorPos(&mut saved) }.is_err() {
+        return;
+    }
+
+    let mut client_rect = RECT::default();
+    if unsafe { GetClientRect(hwnd, &mut client_rect) }.is_err() {
+        return;
+    }
+
+    let mut top_left = POINT { x: client_rect.left, y: client_rect.top };
+    let mut bottom_right = POINT { x: client_rect.right, y: client_rect.bottom };
+    let converted = unsafe {
+        ClientToScreen(hwnd, &mut top_left).as_bool() && ClientToScreen(hwnd, &mut bottom_right).as_bool()
+    };
+    if !converted || bottom_right.x - top_left.x < 4 || bottom_right.y - top_left.y < 4 {
+        return;
+    }
+
+    let center_x = top_left.x + (bottom_right.x - top_left.x) / 2;
+    let center_y = top_left.y + (bottom_right.y - top_left.y) / 2;
+    let clip_rect = RECT {
+        left: top_left.x,
+        top: top_left.y,
+        right: bottom_right.x,
+        bottom: bottom_right.y,
+    };
+
+    SAVED_CURSOR_X.store(saved.x, atomic::Ordering::Release);
+    SAVED_CURSOR_Y.store(saved.y, atomic::Ordering::Release);
+    LOCK_CENTER_X.store(center_x, atomic::Ordering::Release);
+    LOCK_CENTER_Y.store(center_y, atomic::Ordering::Release);
+
+    if unsafe { SetCursorPos(center_x, center_y) }.is_err() {
+        return;
+    }
+
+    FREE_CAMERA_CURSOR_LOCKED.store(true, atomic::Ordering::Release);
+    unsafe {
+        let _ = ClipCursor(Some(&clip_rect));
+        SetCursor(None);
+    }
+}
+
+fn exit_free_camera_mouse_look(hwnd: HWND, orig_fn: WNDPROC) {
+    if !FREE_CAMERA_CURSOR_LOCKED.swap(false, atomic::Ordering::AcqRel) {
+        return;
+    }
+
+    let saved_x = SAVED_CURSOR_X.load(atomic::Ordering::Acquire);
+    let saved_y = SAVED_CURSOR_Y.load(atomic::Ordering::Acquire);
+    unsafe {
+        let _ = ClipCursor(None);
+        let _ = SetCursorPos(saved_x, saved_y);
+        let lparam = LPARAM((HTCLIENT as isize) | ((WM_MOUSEMOVE as isize) << 16));
+        if let Some(orig) = orig_fn {
+            orig(hwnd, WM_SETCURSOR, WPARAM(hwnd.0 as usize), lparam);
+        }
+        if GetCursor().0.is_null() {
+            if let Ok(arrow) = LoadCursorW(None, IDC_ARROW) {
+                SetCursor(Some(arrow));
+            }
+        }
+    }
+}
+
+pub fn notify_free_camera_mouse_look_ended() {
+    if !FREE_CAMERA_CURSOR_LOCKED.load(atomic::Ordering::Acquire) {
+        return;
+    }
+
+    let hwnd = get_target_hwnd();
+    if hwnd.0.is_null() {
+        FREE_CAMERA_CURSOR_LOCKED.store(false, atomic::Ordering::Release);
+        unsafe { let _ = ClipCursor(None); }
+        return;
+    }
+
+    let lparam = LPARAM((HTCLIENT as isize) | ((WM_MOUSEMOVE as isize) << 16));
+    unsafe {
+        let _ = PostMessageW(Some(hwnd), WM_SETCURSOR, WPARAM(hwnd.0 as usize), lparam);
+    }
+}
 
 fn wnd_class_is(name: &[u16]) -> bool {
     let expected = w!("UnityWndClass");
@@ -474,6 +587,7 @@ extern "system" fn wnd_proc(hwnd: HWND, umsg: c_uint, wparam: WPARAM, lparam: LP
                 StandaloneWindowResize::set_is_window_size_changing(false);
                 queue_current_client_resize(hwnd);
                 free_camera::on_window_input_lost();
+                exit_free_camera_mouse_look(hwnd, Some(orig_fn));
                 return res;
             } else if umsg == WM_SIZE {
                 let res = unsafe { orig_fn(hwnd, umsg, wparam, lparam) };
@@ -570,23 +684,54 @@ extern "system" fn wnd_proc(hwnd: HWND, umsg: c_uint, wparam: WPARAM, lparam: LP
                 }
             }
         },
-        WM_RBUTTONDOWN => {
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP => {
+            if FREE_CAMERA_CURSOR_LOCKED.load(atomic::Ordering::Acquire) && (wparam.0 & MK_RBUTTON.0 as usize) == 0 {
+                free_camera::on_mouse_button(false);
+                exit_free_camera_mouse_look(hwnd, Some(orig_fn));
+            }
+        },
+        WM_RBUTTONDOWN | WM_RBUTTONDBLCLK => {
             if !Gui::is_gui_input_active_atomic() {
                 free_camera::on_mouse_button(true);
+                if free_camera::is_right_mouse_down() {
+                    enter_free_camera_mouse_look(hwnd);
+                }
                 if free_camera::is_game_input_capture_active() {
                     return LRESULT(0);
                 }
             }
         },
         WM_RBUTTONUP => {
-            if !Gui::is_gui_input_active_atomic() {
+            let was_dragging = free_camera::is_right_mouse_down() || FREE_CAMERA_CURSOR_LOCKED.load(atomic::Ordering::Acquire);
+            if was_dragging || !Gui::is_gui_input_active_atomic() {
                 free_camera::on_mouse_button(false);
-                if free_camera::is_game_input_capture_active() {
+                exit_free_camera_mouse_look(hwnd, Some(orig_fn));
+                if was_dragging || (!Gui::is_gui_input_active_atomic() && free_camera::is_game_input_capture_active()) {
                     return LRESULT(0);
                 }
             }
         },
         WM_MOUSEMOVE => {
+            if FREE_CAMERA_CURSOR_LOCKED.load(atomic::Ordering::Acquire) {
+                if Gui::is_gui_input_active_atomic() || !free_camera::is_right_mouse_down() || (wparam.0 & MK_RBUTTON.0 as usize) == 0 {
+                    free_camera::on_mouse_button(false);
+                    exit_free_camera_mouse_look(hwnd, Some(orig_fn));
+                } else {
+                    let center_x = LOCK_CENTER_X.load(atomic::Ordering::Acquire);
+                    let center_y = LOCK_CENTER_Y.load(atomic::Ordering::Acquire);
+                    let mut cur = POINT::default();
+                    if unsafe { GetCursorPos(&mut cur) }.is_ok() {
+                        let dx = cur.x - center_x;
+                        let dy = cur.y - center_y;
+                        if dx != 0 || dy != 0 {
+                            free_camera::on_mouse_delta(dx as f32, dy as f32);
+                            unsafe { let _ = SetCursorPos(center_x, center_y); }
+                        }
+                    }
+                    unsafe { SetCursor(None); }
+                    return LRESULT(0);
+                }
+            }
             if !Gui::is_gui_input_active_atomic() {
                 let x = (lparam.0 & 0xffff) as i16 as i32;
                 let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
@@ -594,6 +739,23 @@ extern "system" fn wnd_proc(hwnd: HWND, umsg: c_uint, wparam: WPARAM, lparam: LP
                 if free_camera::wants_input_capture() {
                     return LRESULT(0);
                 }
+            }
+        },
+        WM_SETCURSOR => {
+            if FREE_CAMERA_CURSOR_LOCKED.load(atomic::Ordering::Acquire) {
+                if !free_camera::is_right_mouse_down() || !is_secondary_mouse_down() {
+                    free_camera::on_mouse_button(false);
+                    exit_free_camera_mouse_look(hwnd, Some(orig_fn));
+                } else if (lparam.0 & 0xffff) as u32 == HTCLIENT {
+                    unsafe { SetCursor(None); }
+                    return LRESULT(1);
+                }
+            }
+        },
+        WM_KILLFOCUS => {
+            if free_camera::is_right_mouse_down() || FREE_CAMERA_CURSOR_LOCKED.load(atomic::Ordering::Acquire) {
+                free_camera::on_window_input_lost();
+                exit_free_camera_mouse_look(hwnd, Some(orig_fn));
             }
         },
         WM_MOUSEWHEEL => {
@@ -631,6 +793,7 @@ extern "system" fn wnd_proc(hwnd: HWND, umsg: c_uint, wparam: WPARAM, lparam: LP
                 });
             } else {
                 free_camera::on_window_input_lost();
+                exit_free_camera_mouse_look(hwnd, Some(orig_fn));
             }
             return res;
         },
@@ -889,6 +1052,9 @@ unsafe fn init_hwnd(hwnd: HWND) {
 
 pub fn uninit() {
     unsafe {
+        if FREE_CAMERA_CURSOR_LOCKED.swap(false, atomic::Ordering::AcqRel) {
+            let _ = ClipCursor(None);
+        }
         restore_original_wnd_proc(get_target_hwnd());
         Hachimi::instance().interceptor.unhook(set_window_long_ptr_w_hook as *const () as _);
         Hachimi::instance().interceptor.unhook(set_window_long_ptr_a_hook as *const () as _);

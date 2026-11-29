@@ -16,6 +16,8 @@ use crate::{
     core::gui::Gui,
     il2cpp::hook::UnityEngine_CoreModule::Screen,
 };
+#[cfg(target_os = "windows")]
+use crate::windows::wnd_hook;
 use crate::{
     core::{gui::RawKeybind, Hachimi},
     il2cpp::{
@@ -873,8 +875,7 @@ impl FreeCameraState {
             self.android_gamepad = AndroidGamepadInput::default();
             self.sensor_reset_baseline = true;
         }
-        self.right_mouse_down = false;
-        self.last_mouse_pos = None;
+        self.set_right_mouse_down(false);
 
         if self.scene == CameraScene::Race {
             self.camera_pos = Vec3::new(-51.72, 7.91, 108.57);
@@ -896,8 +897,7 @@ impl FreeCameraState {
         {
             self.sensor_reset_baseline = true;
         }
-        self.right_mouse_down = false;
-        self.last_mouse_pos = None;
+        self.set_right_mouse_down(false);
 
         match self.mode {
             FreeCameraMode::Free => {
@@ -976,6 +976,26 @@ impl FreeCameraState {
         self.camera_look_at = self.camera_pos + forward * LOOK_RADIUS;
         self.camera_rotation = None;
     }
+
+    fn set_right_mouse_down(&mut self, down: bool) {
+        let prev = self.right_mouse_down;
+        self.right_mouse_down = down;
+        if !down || !prev {
+            self.last_mouse_pos = None;
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            if MOUSE_LOOK_ACTIVE.swap(down, Ordering::AcqRel) && !down {
+                wnd_hook::notify_free_camera_mouse_look_ended();
+            }
+        }
+
+        #[cfg(target_os = "android")]
+        {
+            MOUSE_LOOK_ACTIVE.store(down, Ordering::Release);
+        }
+    }
 }
 
 static STATE: Lazy<Mutex<FreeCameraState>> = Lazy::new(|| Mutex::new(FreeCameraState::new()));
@@ -984,6 +1004,7 @@ static RELOAD_CONFIG_REQUESTED: AtomicBool = AtomicBool::new(false);
 static LIVE_MUSIC_ID: AtomicI32 = AtomicI32::new(0);
 static LIVE_DEBUG_HOOK_MASK: AtomicU32 = AtomicU32::new(0);
 static TOGGLE_LIVE_PAUSE_REQUESTED: AtomicBool = AtomicBool::new(false);
+static MOUSE_LOOK_ACTIVE: AtomicBool = AtomicBool::new(false);
 #[cfg(target_os = "android")]
 static TOUCH_CONTROL_RECTS: Lazy<Mutex<TouchControlRects>> =
     Lazy::new(|| Mutex::new(TouchControlRects::default()));
@@ -1877,8 +1898,7 @@ pub fn on_window_input_lost() {
         state.android_gamepad.digital_rt = false;
         state.touch_hold = TouchHoldState::default();
     }
-    state.right_mouse_down = false;
-    state.last_mouse_pos = None;
+    state.set_right_mouse_down(false);
 }
 
 pub fn on_key(key: RawKeybind, pressed: bool, repeat: bool) {
@@ -2006,9 +2026,24 @@ pub fn wants_input_capture() -> bool {
         state.key_state.follow_offset_right
 }
 
-#[cfg(target_os = "android")]
+pub fn is_mouse_look_allowed() -> bool {
+    if !is_game_input_capture_active() {
+        return false;
+    }
+
+    #[cfg(target_os = "android")]
+    {
+        let config = Hachimi::instance().config.load();
+        if effective_lookaround_mode(config.free_camera.lookaround_mode) != FreeCameraLookaroundMode::Default {
+            return false;
+        }
+    }
+
+    true
+}
+
 pub fn is_right_mouse_down() -> bool {
-    lock_state().right_mouse_down
+    MOUSE_LOOK_ACTIVE.load(Ordering::Acquire)
 }
 
 #[cfg(target_os = "android")]
@@ -2254,13 +2289,35 @@ pub fn touch_next_live_part() {
 }
 
 pub fn on_mouse_button(right_down: bool) {
-    if !is_game_input_capture_active() {
+    if right_down && !is_mouse_look_allowed() {
         return;
     }
 
-    let mut state = STATE.lock().unwrap();
-    state.right_mouse_down = right_down;
-    state.last_mouse_pos = None;
+    let mut state = lock_state();
+    state.set_right_mouse_down(right_down);
+}
+
+pub fn on_mouse_delta(dx: f32, dy: f32) {
+    let config = Hachimi::instance().config.load();
+    if !config.free_camera.enabled {
+        return;
+    }
+
+    let mut state = lock_state();
+    if !state.right_mouse_down {
+        return;
+    }
+
+    #[cfg(target_os = "android")]
+    {
+        if effective_lookaround_mode(config.free_camera.lookaround_mode) != FreeCameraLookaroundMode::Default {
+            state.set_right_mouse_down(false);
+            return;
+        }
+    }
+
+    let speed = config.free_camera.mouse_speed / 100.0;
+    apply_look_delta_locked(&mut state, -dx * speed, -dy * speed, true);
 }
 
 pub fn on_mouse_move(x: i32, y: i32) {
@@ -2269,10 +2326,18 @@ pub fn on_mouse_move(x: i32, y: i32) {
         return;
     }
 
-    let mut state = STATE.lock().unwrap();
+    let mut state = lock_state();
     if !state.right_mouse_down {
         state.last_mouse_pos = Some((x, y));
         return;
+    }
+
+    #[cfg(target_os = "android")]
+    {
+        if effective_lookaround_mode(config.free_camera.lookaround_mode) != FreeCameraLookaroundMode::Default {
+            state.set_right_mouse_down(false);
+            return;
+        }
     }
 
     let Some((last_x, last_y)) = state.last_mouse_pos else {
@@ -2309,11 +2374,13 @@ pub fn tick() {
     }
     state.last_enabled = config.enabled;
     if !config.enabled {
+        state.set_right_mouse_down(false);
         #[cfg(target_os = "android")]
         sensor::deactivate();
         return;
     }
     if !matches!(state.scene, CameraScene::Live | CameraScene::Race) {
+        state.set_right_mouse_down(false);
         #[cfg(target_os = "android")]
         sensor::deactivate();
         state.last_tick = Instant::now();
@@ -2323,6 +2390,7 @@ pub fn tick() {
         && (is_race_suppressed(config)
             || RaceResultScene::is_active())
     {
+        state.set_right_mouse_down(false);
         #[cfg(target_os = "android")]
         sensor::deactivate();
         state.last_tick = Instant::now();
@@ -2358,6 +2426,7 @@ pub fn tick() {
             }
         };
         if let Some((kind, sensitivity, deadzone)) = sensor_params {
+            state.set_right_mouse_down(false);
             let reset_baseline = state.sensor_reset_baseline;
             state.sensor_reset_baseline = false;
             let (yaw_delta, pitch_delta) = sensor::poll_look_delta(

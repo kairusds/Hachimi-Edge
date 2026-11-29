@@ -5,13 +5,13 @@ use std::sync::{
 
 use egui::Vec2;
 use jni::{
-    objects::JObject,
+    objects::{GlobalRef, JObject, JValue},
     sys::{jboolean, jint, JNI_TRUE},
     JNIEnv,
 };
 
 use crate::{
-    android::utils::{BACK_BUTTON_PRESSED, IS_IME_VISIBLE, get_activity, get_screen_dimensions},
+    android::utils::{BACK_BUTTON_PRESSED, IS_IME_VISIBLE, get_activity, get_device_api_level, get_screen_dimensions},
     core::{free_camera, gui, Error, Gui, Hachimi},
     il2cpp::{
         hook::umamusume::RaceManagerReplayBase,
@@ -37,6 +37,7 @@ const ACTION_POINTER_INDEX_SHIFT: jint = 8;
 
 const TOOL_TYPE_MOUSE: jint = 3;
 const BUTTON_SECONDARY: jint = 2;
+const POINTER_ICON_TYPE_NULL: jint = 0;
 
 const SOURCE_DPAD: jint = 0x00000201;
 const SOURCE_GAMEPAD: jint = 0x00000401;
@@ -60,6 +61,100 @@ static VOLUME_UP_PRESSED: AtomicBool = AtomicBool::new(false);
 static VOLUME_DOWN_PRESSED: AtomicBool = AtomicBool::new(false);
 
 static POINTER_CAPTURED: AtomicBool = AtomicBool::new(false);
+static MOUSE_CURSOR_HIDDEN: AtomicBool = AtomicBool::new(false);
+static MOUSE_LOOK_POINTER_ID: AtomicI32 = AtomicI32::new(-1);
+static SAVED_POINTER_ICON: LazyLock<Mutex<Option<GlobalRef>>> = LazyLock::new(|| Mutex::new(None));
+
+fn set_pointer_icon_hidden(env: &mut JNIEnv, hidden: bool) -> bool {
+    if get_device_api_level(env.get_native_interface()) < 24 {
+        return false;
+    }
+
+    let result = env.with_local_frame(16, |env| -> jni::errors::Result<()> {
+        let activity = get_activity(unsafe { env.unsafe_clone() }).ok_or(jni::errors::Error::JavaException)?;
+        let window = env.call_method(&activity, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
+        if window.is_null() {
+            return Err(jni::errors::Error::NullPtr("Window"));
+        }
+
+        let decor_view = env.call_method(&window, "getDecorView", "()Landroid/view/View;", &[])?.l()?;
+        if decor_view.is_null() {
+            return Err(jni::errors::Error::NullPtr("DecorView"));
+        }
+
+        if hidden {
+            let prev_icon = env.call_method(&decor_view, "getPointerIcon", "()Landroid/view/PointerIcon;", &[])?.l()?;
+            let prev_ref = if prev_icon.is_null() {
+                None
+            } else {
+                Some(env.new_global_ref(prev_icon)?)
+            };
+            let mut saved = match SAVED_POINTER_ICON.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => {
+                    warn!("[input_hook] SAVED_POINTER_ICON mutex poisoned, recovering");
+                    poisoned.into_inner()
+                }
+            };
+            *saved = prev_ref;
+
+            let null_icon = env.call_static_method(
+                "android/view/PointerIcon",
+                "getSystemIcon",
+                "(Landroid/content/Context;I)Landroid/view/PointerIcon;",
+                &[JValue::from(&activity), JValue::Int(POINTER_ICON_TYPE_NULL)],
+            )?.l()?;
+            env.call_method(&decor_view, "setPointerIcon", "(Landroid/view/PointerIcon;)V", &[JValue::from(&null_icon)])?;
+        } else {
+            let saved = match SAVED_POINTER_ICON.lock() {
+                Ok(mut guard) => guard.take(),
+                Err(poisoned) => {
+                    warn!("[input_hook] SAVED_POINTER_ICON mutex poisoned, recovering");
+                    poisoned.into_inner().take()
+                }
+            };
+            let null_obj = JObject::null();
+            let restore_icon = match saved.as_ref() {
+                Some(icon_ref) => JValue::from(icon_ref.as_obj()),
+                None => JValue::from(&null_obj),
+            };
+            env.call_method(&decor_view, "setPointerIcon", "(Landroid/view/PointerIcon;)V", &[restore_icon])?;
+        }
+
+        Ok(())
+    });
+
+    match result {
+        Ok(()) => true,
+        Err(e) => {
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_describe();
+                let _ = env.exception_clear();
+            }
+            error!("JNI PointerIcon error: {:?}", e);
+            false
+        }
+    }
+}
+
+fn sync_mouse_cursor(env: &mut JNIEnv) {
+    let want_hidden = free_camera::is_right_mouse_down();
+    if MOUSE_CURSOR_HIDDEN.load(Ordering::Acquire) == want_hidden {
+        return;
+    }
+
+    if set_pointer_icon_hidden(env, want_hidden) || !want_hidden {
+        MOUSE_CURSOR_HIDDEN.store(want_hidden, Ordering::Release);
+    }
+}
+
+fn end_mouse_look(env: &mut JNIEnv) {
+    MOUSE_LOOK_POINTER_ID.store(-1, Ordering::Release);
+    if free_camera::is_right_mouse_down() {
+        free_camera::on_mouse_button(false);
+    }
+    sync_mouse_cursor(env);
+}
 
 const FREECAM_TOUCH_DRAG_SLOP_DP: f32 = 12.0;
 
@@ -642,6 +737,10 @@ extern "C" fn nativeInjectEvent(mut env: JNIEnv, obj: JObject, input_event: JObj
     let is_consuming = Gui::is_consuming_input_atomic();
     let free_camera_active = free_camera::is_game_input_capture_active();
 
+    if MOUSE_CURSOR_HIDDEN.load(Ordering::Acquire) && !free_camera::is_right_mouse_down() {
+        end_mouse_look(&mut env);
+    }
+
     if !is_consuming && !free_camera_active && matches!(action_masked, ACTION_MOVE | ACTION_HOVER_MOVE) {
         return get_orig_fn!(nativeInjectEvent, NativeInjectEventFn)(env, obj, input_event, extra_param);
     }
@@ -902,12 +1001,36 @@ extern "C" fn nativeInjectEvent(mut env: JNIEnv, obj: JObject, input_event: JObj
         }
 
         if free_camera_active && !Gui::is_gui_input_active_atomic() {
-            let tool_type = env.call_method(&input_event, "getToolType", "(I)I", &[0.into()])
-                .ok()
-                .and_then(|v| v.i().ok())
-                .unwrap_or(0);
-            if tool_type == TOOL_TYPE_MOUSE {
+            let captured_mouse_id = MOUSE_LOOK_POINTER_ID.load(Ordering::Acquire);
+            let mouse_idx = if captured_mouse_id >= 0 {
+                env.call_method(&input_event, "findPointerIndex", "(I)I", &[captured_mouse_id.into()])
+                    .ok()
+                    .and_then(|v| v.i().ok())
+                    .unwrap_or(-1)
+            } else {
+                pointer_index
+            };
+            let tool_type = if mouse_idx >= 0 {
+                env.call_method(&input_event, "getToolType", "(I)I", &[mouse_idx.into()])
+                    .ok()
+                    .and_then(|v| v.i().ok())
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+
+            if captured_mouse_id >= 0 && mouse_idx < 0 {
+                end_mouse_look(&mut env);
+            } else if tool_type == TOOL_TYPE_MOUSE {
                 clear_freecam_touch_tracker();
+                let mouse_x = env.call_method(&input_event, "getX", "(I)F", &[mouse_idx.into()])
+                    .ok()
+                    .and_then(|v| v.f().ok())
+                    .unwrap_or(real_x);
+                let mouse_y = env.call_method(&input_event, "getY", "(I)F", &[mouse_idx.into()])
+                    .ok()
+                    .and_then(|v| v.f().ok())
+                    .unwrap_or(real_y);
                 let over_gui = if is_consuming {
                     if let Some(gui) = Gui::instance().map(|m| match m.lock() {
                         Ok(guard) => guard,
@@ -917,7 +1040,7 @@ extern "C" fn nativeInjectEvent(mut env: JNIEnv, obj: JObject, input_event: JObj
                         }
                     }) {
                         let ppp = get_ppp(unsafe { env.unsafe_clone() }, &gui);
-                        let pos = egui::Pos2 { x: real_x / ppp, y: real_y / ppp };
+                        let pos = egui::Pos2 { x: mouse_x / ppp, y: mouse_y / ppp };
                         is_pos_over_gui(&gui.context, pos)
                     } else {
                         false
@@ -934,13 +1057,15 @@ extern "C" fn nativeInjectEvent(mut env: JNIEnv, obj: JObject, input_event: JObj
                     }
                 } else if action_masked == ACTION_CANCEL {
                     if free_camera::is_right_mouse_down() {
-                        free_camera::on_mouse_button(false);
+                        end_mouse_look(&mut env);
                         return JNI_TRUE;
                     }
                 } else if matches!(
                     action_masked,
                     ACTION_DOWN
+                        | ACTION_POINTER_DOWN
                         | ACTION_MOVE
+                        | ACTION_POINTER_UP
                         | ACTION_UP
                         | ACTION_HOVER_MOVE
                         | ACTION_BUTTON_PRESS
@@ -950,16 +1075,26 @@ extern "C" fn nativeInjectEvent(mut env: JNIEnv, obj: JObject, input_event: JObj
                         .ok()
                         .and_then(|v| v.i().ok())
                         .unwrap_or(0);
-                    let right_down = (button_state & BUTTON_SECONDARY) != 0;
-                    if right_down && (!over_gui || free_camera::is_right_mouse_down()) {
+                    let pointer_released = action_masked == ACTION_UP || (action_masked == ACTION_POINTER_UP && pointer_index == mouse_idx);
+                    let right_down = (button_state & BUTTON_SECONDARY) != 0 && !pointer_released;
+                    let mouse_look_allowed = free_camera::is_mouse_look_allowed();
+                    if right_down && mouse_look_allowed && (!over_gui || free_camera::is_right_mouse_down()) {
                         if !free_camera::is_right_mouse_down() {
+                            let mouse_id = env.call_method(&input_event, "getPointerId", "(I)I", &[mouse_idx.into()])
+                                .ok()
+                                .and_then(|v| v.i().ok())
+                                .unwrap_or(-1);
+                            MOUSE_LOOK_POINTER_ID.store(mouse_id, Ordering::Release);
                             free_camera::on_mouse_button(true);
                         }
-                        free_camera::on_mouse_move(real_x as i32, real_y as i32);
+                        sync_mouse_cursor(&mut env);
+                        free_camera::on_mouse_move(mouse_x as i32, mouse_y as i32);
                         return JNI_TRUE;
-                    } else if !right_down && free_camera::is_right_mouse_down() {
-                        free_camera::on_mouse_button(false);
-                        return JNI_TRUE;
+                    } else if free_camera::is_right_mouse_down() && (!right_down || !mouse_look_allowed) {
+                        end_mouse_look(&mut env);
+                        if matches!(action_masked, ACTION_UP | ACTION_POINTER_UP | ACTION_BUTTON_RELEASE | ACTION_CANCEL) {
+                            return JNI_TRUE;
+                        }
                     }
                 }
             } else if free_camera::is_android_touch_controls_enabled()
@@ -986,6 +1121,7 @@ extern "C" fn nativeInjectEvent(mut env: JNIEnv, obj: JObject, input_event: JObj
             }
         } else {
             clear_freecam_touch_tracker();
+            end_mouse_look(&mut env);
         }
 
         if !is_consuming {
