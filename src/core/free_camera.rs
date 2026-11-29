@@ -723,6 +723,7 @@ struct FreeCameraState {
     camera_pos: Vec3,
     camera_look_at: Vec3,
     camera_rotation: Option<Quat>,
+    free_camera_pos: Vec3,
     yaw: f32,
     pitch: f32,
     live_fov: f32,
@@ -746,6 +747,7 @@ struct FreeCameraState {
     race_target_index: i32,
     race_follow_offset: Vec3,
     race_follow_distance: f32,
+    race_selfie_lookat_offset: Vec3,
     race_first_person_lookat_offset: Vec3,
     race_target_last: Vec3,
     race_target: Vec3,
@@ -782,6 +784,7 @@ impl FreeCameraState {
             camera_pos: Vec3::default(),
             camera_look_at: Vec3::default(),
             camera_rotation: None,
+            free_camera_pos: Vec3::default(),
             yaw: 0.0,
             pitch: 0.0,
             live_fov: config.live_fov,
@@ -805,6 +808,7 @@ impl FreeCameraState {
             race_target_index: -1,
             race_follow_offset: Vec3::default(),
             race_follow_distance: 0.0,
+            race_selfie_lookat_offset: Vec3::default(),
             race_first_person_lookat_offset: Vec3::default(),
             race_target_last: Vec3::default(),
             race_target: Vec3::default(),
@@ -856,6 +860,7 @@ impl FreeCameraState {
         self.race_target_index = config.race_target_index;
         self.race_follow_offset = Vec3::from_config(config.race_follow_offset);
         self.race_follow_distance = config.race_follow_distance;
+        self.race_selfie_lookat_offset = Vec3::from_config(config.race_first_person_lookat_offset);
         self.race_first_person_lookat_offset = Vec3::from_config(config.race_first_person_lookat_offset);
 
         if config.selfie_use_head_transform {
@@ -863,7 +868,7 @@ impl FreeCameraState {
             self.live_follow_lookat_offset = Vec3::default();
             self.race_follow_offset = Vec3::new(0.0, 0.0, -2.0);
             self.race_follow_distance = 0.0;
-            self.race_first_person_lookat_offset = Vec3::default();
+            self.race_selfie_lookat_offset = Vec3::default();
         }
 
         self.race_target_seen = false;
@@ -877,15 +882,14 @@ impl FreeCameraState {
         }
         self.set_right_mouse_down(false);
 
-        if self.scene == CameraScene::Race {
-            self.camera_pos = Vec3::new(-51.72, 7.91, 108.57);
-        }
-        else {
-            self.camera_pos = Vec3::new(0.093706, 0.467159, 9.588791);
-        }
+        self.free_camera_pos = if self.scene == CameraScene::Race {
+            Vec3::new(-51.72, 7.91, 108.57)
+        } else {
+            Vec3::new(0.093706, 0.467159, 9.588791)
+        };
         self.yaw = 0.0;
         self.pitch = 0.0;
-        self.update_look_from_angles();
+        self.restore_free_camera_pose();
     }
 
     fn reset_current_mode_camera(&mut self, config: &FreeCameraConfig) {
@@ -901,15 +905,14 @@ impl FreeCameraState {
 
         match self.mode {
             FreeCameraMode::Free => {
-                if self.scene == CameraScene::Race {
-                    self.camera_pos = Vec3::new(-51.72, 7.91, 108.57);
-                }
-                else {
-                    self.camera_pos = Vec3::new(0.093706, 0.467159, 9.588791);
-                }
+                self.free_camera_pos = if self.scene == CameraScene::Race {
+                    Vec3::new(-51.72, 7.91, 108.57)
+                } else {
+                    Vec3::new(0.093706, 0.467159, 9.588791)
+                };
                 self.yaw = 0.0;
                 self.pitch = 0.0;
-                self.update_look_from_angles();
+                self.restore_free_camera_pose();
             },
             FreeCameraMode::SelfieStick => {
                 self.live_follow_target = None;
@@ -927,15 +930,15 @@ impl FreeCameraState {
                     if config.selfie_use_head_transform {
                         self.race_follow_offset = Vec3::new(0.0, 0.0, -2.0);
                         self.race_follow_distance = 0.0;
-                    }
-                    else {
+                        self.race_selfie_lookat_offset = Vec3::default();
+                    } else {
                         self.race_follow_offset = Vec3::from_config(config.race_follow_offset);
                         self.race_follow_distance = config.race_follow_distance;
+                        self.race_selfie_lookat_offset =
+                            Vec3::from_config(config.race_first_person_lookat_offset);
+                        update_race_follow_locked(self);
                     }
-                    self.race_first_person_lookat_offset =
-                        Vec3::from_config(config.race_first_person_lookat_offset);
-                }
-                else {
+                } else {
                     self.live_follow_offset = if config.selfie_use_head_transform {
                         Vec3::new(0.0, 0.0, -2.0)
                     }
@@ -965,7 +968,13 @@ impl FreeCameraState {
         }
     }
 
+    fn restore_free_camera_pose(&mut self) {
+        self.camera_pos = self.free_camera_pos;
+        self.update_look_from_angles();
+    }
+
     fn update_look_from_angles(&mut self) {
+        self.camera_pos = self.free_camera_pos;
         let yaw = self.yaw.to_radians();
         let pitch = self.pitch.to_radians();
         let forward = Vec3::new(
@@ -1773,7 +1782,7 @@ pub fn update_race_head_follow(pos: Vector3_t, rot: Quaternion_t) {
     let up = rot.rotate_vec(Vec3::new(0.0, 1.0, 0.0));
     let forward = rot.rotate_vec(Vec3::new(0.0, 0.0, 1.0));
     let offset = state.race_follow_offset;
-    let look_offset = state.race_first_person_lookat_offset;
+    let look_offset = state.race_selfie_lookat_offset;
     let distance = (offset.z + state.race_follow_distance).abs().max(0.05);
 
     state.camera_pos =
@@ -1861,8 +1870,8 @@ fn update_race_follow_locked(state: &mut FreeCameraState) {
         forward * (offset.z + state.race_follow_distance);
     state.camera_look_at =
         state.race_target +
-        right * state.race_first_person_lookat_offset.x +
-        Vec3::new(0.0, state.race_first_person_lookat_offset.y, 0.0);
+        right * state.race_selfie_lookat_offset.x +
+        Vec3::new(0.0, state.race_selfie_lookat_offset.y, 0.0);
     state.camera_rotation = None;
 }
 
@@ -2546,7 +2555,8 @@ fn move_forward_locked(state: &mut FreeCameraState, amount: f32) {
                 pitch.sin(),
                 -yaw.cos() * pitch.cos(),
             );
-            state.camera_pos = state.camera_pos + dir * amount;
+            state.free_camera_pos = state.free_camera_pos + dir * amount;
+            state.camera_pos = state.free_camera_pos;
             state.camera_look_at = state.camera_look_at + dir * amount;
         },
         FreeCameraMode::SelfieStick => {
@@ -2576,7 +2586,8 @@ fn move_side_locked(state: &mut FreeCameraState, amount: f32) {
         FreeCameraMode::Free => {
             let yaw = state.yaw.to_radians();
             let dir = Vec3::new(yaw.cos(), 0.0, yaw.sin());
-            state.camera_pos = state.camera_pos + dir * amount;
+            state.free_camera_pos = state.free_camera_pos + dir * amount;
+            state.camera_pos = state.free_camera_pos;
             state.camera_look_at = state.camera_look_at + dir * amount;
         },
         FreeCameraMode::SelfieStick => {
@@ -2595,7 +2606,8 @@ fn move_side_locked(state: &mut FreeCameraState, amount: f32) {
 fn move_vertical_locked(state: &mut FreeCameraState, amount: f32) {
     match state.mode {
         FreeCameraMode::Free => {
-            state.camera_pos.y += amount;
+            state.free_camera_pos.y += amount;
+            state.camera_pos.y = state.free_camera_pos.y;
             state.camera_look_at.y += amount;
         },
         FreeCameraMode::SelfieStick => {
@@ -2633,10 +2645,9 @@ fn apply_look_delta_locked(state: &mut FreeCameraState, yaw_delta: f32, pitch_de
             if state.scene == CameraScene::Live {
                 state.live_follow_offset.x += yaw_delta * 2.0;
                 state.live_follow_offset.y += pitch_delta;
-            }
-            else {
-                state.race_first_person_lookat_offset.x -= yaw_delta;
-                state.race_first_person_lookat_offset.y += if mouse { pitch_delta / 2.0 } else { pitch_delta };
+            } else {
+                state.race_selfie_lookat_offset.x -= yaw_delta;
+                state.race_selfie_lookat_offset.y += if mouse { pitch_delta / 2.0 } else { pitch_delta };
             }
         },
         FreeCameraMode::FirstPerson => {
@@ -2651,9 +2662,8 @@ fn apply_look_delta_locked(state: &mut FreeCameraState, yaw_delta: f32, pitch_de
 fn adjust_follow_offset_x_locked(state: &mut FreeCameraState, value: f32) {
     if state.scene == CameraScene::Live && state.mode == FreeCameraMode::SelfieStick {
         state.live_follow_offset.x += value * 2.0;
-    }
-    else if state.scene == CameraScene::Race && state.mode == FreeCameraMode::SelfieStick {
-        state.race_first_person_lookat_offset.x -= value;
+    } else if state.scene == CameraScene::Race && state.mode == FreeCameraMode::SelfieStick {
+        state.race_selfie_lookat_offset.x -= value;
         state.race_follow_offset.x += value / 4.0;
     }
 }
@@ -2690,6 +2700,23 @@ fn cycle_mode_locked(state: &mut FreeCameraState) {
     state.live_selfie_look_offset = None;
     state.live_selfie_last_head_pos = None;
     state.live_selfie_stabilized_target = None;
+    #[cfg(target_os = "android")]
+    {
+        state.sensor_reset_baseline = true;
+    }
+
+    match state.mode {
+        FreeCameraMode::Free => {
+            state.restore_free_camera_pose();
+        },
+        FreeCameraMode::SelfieStick => {
+            if state.scene == CameraScene::Race && !Hachimi::instance().config.load().free_camera.selfie_use_head_transform {
+                update_race_follow_locked(state);
+            }
+        },
+        FreeCameraMode::FirstPerson => (),
+    }
+
     state.last_overlay_mode = state.mode;
     set_overlay_message(t!(
         "free_camera.overlay_mode",
