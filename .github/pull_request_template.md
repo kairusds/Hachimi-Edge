@@ -1,6 +1,6 @@
 <!--
 === NOTICE ===
-Feature request PRs are now on hold until further notice, unless the feature can't be done through the plugin API. If said feature can be handled by a plugin, open a PR that adds the plugin APIs needed to support it instead and make sure to not break backwards compatibility.
+Feature addition PRs are now on hold until further notice, unless the feature can't be done through the plugin API. Translation-related features are exempt from this. If a feature can be handled by a plugin, open a PR that adds the plugin APIs needed to support it instead, and make sure not to break backwards compatibility.
 
 This repository is in semi-maintenance mode right now. Bug fixes and updates to support the latest game versions will still be maintained properly on the Global and Japan clients.
 
