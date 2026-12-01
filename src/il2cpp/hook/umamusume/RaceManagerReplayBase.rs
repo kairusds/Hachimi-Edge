@@ -2,15 +2,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::{
     core::{Hachimi, game::Region, gui, utils::{clear_il2cpp_list, race_seek_seh, race_seek_stage}},
     il2cpp::{
+        api::il2cpp_class_is_assignable_from,
+        ext::Il2CppObjectExt,
         symbols::{get_field_from_name, get_method_addr, Array, IList},
         types::*
     }
 };
 use super::{
     HorseRaceInfo,
+    RaceDefine,
     RaceEventPlayer,
     RaceHorseManagerBase,
     RaceHorseManagerReplay,
+    RaceInfo,
     RaceManager,
     RaceSimulateEventData,
     RaceSimulateReader,
@@ -21,11 +25,28 @@ use super::{
     RaceUI,
     RaceUIMiniMap,
     RaceViewReplay,
+    SceneManager,
     SimulateEventType,
     SkillManager,
 };
 
+static mut CLASS: *mut Il2CppClass = 0 as _;
+pub fn class() -> *mut Il2CppClass {
+    unsafe { CLASS }
+}
+
+pub fn is_replay(obj: *mut Il2CppObject) -> bool {
+    if class().is_null() || obj.is_null() {
+        return false;
+    }
+
+    let obj_class = unsafe { (*obj).klass() };
+    !obj_class.is_null() && il2cpp_class_is_assignable_from(class(), obj_class)
+}
+
 def_method_wrapper_fn!(ForceSetRaceTime, FORCE_SET_RACE_TIME_ADDR, (), this: *mut Il2CppObject, time: f32, isCheckEvent: bool);
+def_method_wrapper_fn!(get_State, GET_STATE_ADDR, i32, this: *mut Il2CppObject);
+def_method_wrapper_fn!(IsPauseEnable, IS_PAUSE_ENABLE_ADDR, bool, this: *mut Il2CppObject);
 def_method_wrapper_fn!(IsPaused, IS_PAUSED_ADDR, bool, this: *mut Il2CppObject);
 def_method_wrapper_fn!(PauseRace, PAUSE_RACE_ADDR, (), this: *mut Il2CppObject);
 def_method_wrapper_fn!(ResumeRace, RESUME_RACE_ADDR, (), this: *mut Il2CppObject);
@@ -188,45 +209,82 @@ pub fn playback_gated(race_manager: *mut Il2CppObject) -> bool {
 }
 
 static PLAYBACK_GATED_CACHE: AtomicBool = AtomicBool::new(false);
+static IN_RACE: AtomicBool = AtomicBool::new(false);
+
+fn is_story_race() -> bool {
+    let race_info = RaceManager::get_RaceInfo();
+    !race_info.is_null() && RaceInfo::get_IsStoryRace(race_info)
+}
+
+type OnClickSkipButtonFn = extern "C" fn(this: *mut Il2CppObject);
+extern "C" fn OnClickSkipButton(this: *mut Il2CppObject) {
+    if !is_story_race() && IsPaused(this) {
+        ResumeRace(this);
+    }
+    get_orig_fn!(OnClickSkipButton, OnClickSkipButtonFn)(this);
+}
 
 pub fn refresh_playback_gated_cache() {
-    if !RaceHorseManagerBase::is_race_active() {
+    if !RaceHorseManagerBase::is_race_active() || is_story_race() {
         PLAYBACK_GATED_CACHE.store(false, Ordering::Release);
+        IN_RACE.store(false, Ordering::Release);
         return;
     }
     let race_manager = RaceManager::instance();
-    PLAYBACK_GATED_CACHE.store(
-        !race_manager.is_null() && playback_gated(race_manager),
-        Ordering::Release
-    );
+    if !is_replay(race_manager) {
+        PLAYBACK_GATED_CACHE.store(false, Ordering::Release);
+        IN_RACE.store(false, Ordering::Release);
+        return;
+    }
+    let in_race = get_State(race_manager) == RaceDefine::RaceState_Race;
+    let auto_resume = HorseRaceInfo::is_finished_cached() || !in_race || !SceneManager::is_race_scene_family();
+    if IsPaused(race_manager) && auto_resume {
+        ResumeRace(race_manager);
+    }
+    IN_RACE.store(in_race, Ordering::Release);
+    PLAYBACK_GATED_CACHE.store(playback_gated(race_manager), Ordering::Release);
 }
 
 pub fn playback_gated_cached() -> bool {
     PLAYBACK_GATED_CACHE.load(Ordering::Acquire)
 }
 
+pub fn is_in_race() -> bool {
+    IN_RACE.load(Ordering::Acquire)
+}
+
 pub fn toggle_playback() {
-    if !RaceHorseManagerBase::is_race_active() {
+    if !RaceHorseManagerBase::is_race_active() || !SceneManager::is_race_scene_family() || is_story_race() {
         return;
     }
 
     let race_manager = RaceManager::instance();
-    if race_manager.is_null() { return; }
-
-    if playback_gated(race_manager) { return; }
+    if !is_replay(race_manager) { return; }
 
     if IsPaused(race_manager) {
         ResumeRace(race_manager);
-    } else {
-        PauseRace(race_manager);
+        return;
     }
+
+    let can_pause = !HorseRaceInfo::is_finished()
+        && get_State(race_manager) == RaceDefine::RaceState_Race
+        && IsPauseEnable(race_manager)
+        && !playback_gated(race_manager);
+    if !can_pause {
+        return;
+    }
+
+    PauseRace(race_manager);
 }
 
 pub fn init(umamusume: *const Il2CppImage) {
     get_class_or_return!(umamusume, Gallop, RaceManagerReplayBase);
 
     unsafe {
+        CLASS = RaceManagerReplayBase;
         FORCE_SET_RACE_TIME_ADDR = get_method_addr(RaceManagerReplayBase, c"ForceSetRaceTime", 2);
+        GET_STATE_ADDR = get_method_addr(RaceManagerReplayBase, c"get_State", 0);
+        IS_PAUSE_ENABLE_ADDR = get_method_addr(RaceManagerReplayBase, c"IsPauseEnable", 0);
         IS_PAUSED_ADDR = get_method_addr(RaceManagerReplayBase, c"IsPaused", 0);
         PAUSE_RACE_ADDR = get_method_addr(RaceManagerReplayBase, c"PauseRace", 0);
         RESUME_RACE_ADDR = get_method_addr(RaceManagerReplayBase, c"ResumeRace", 0);
@@ -240,4 +298,7 @@ pub fn init(umamusume: *const Il2CppImage) {
         UPDATE_HORSE_MODELS_ADDR = get_method_addr(RaceManagerReplayBase, c"UpdateHorseModels", 0);
         EVENT_PLAYER_FIELD = get_field_from_name(RaceManagerReplayBase, c"_eventPlayer");
     }
+
+    let OnClickSkipButton_addr = get_method_addr(RaceManagerReplayBase, c"OnClickSkipButton", 0);
+    new_hook!(OnClickSkipButton_addr, OnClickSkipButton);
 }

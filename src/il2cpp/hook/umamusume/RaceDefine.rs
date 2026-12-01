@@ -29,6 +29,8 @@ pub enum HorsePhase {
     Finished = 4
 }
 
+pub const RaceState_Race: i32 = 4;
+
 impl_enum_eq!(Motivation);
 impl_enum_eq!(LaneType);
 impl_enum_eq!(HorsePhase);

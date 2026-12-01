@@ -3332,6 +3332,7 @@ impl Gui {
 
         if !config.race_playback_slider
             || !RaceHorseManagerBase::is_race_active()
+            || !RaceManagerReplayBase::is_in_race()
             || (HorseRaceInfo::is_start_dash_cached() && !is_dragging)
             || HorseRaceInfo::is_finished_cached() {
             return false;
@@ -3487,7 +3488,9 @@ impl Gui {
             return false;
         }
 
-        Hachimi::instance().config.load().race_playback_button && RaceHorseManagerBase::is_race_active()
+        Hachimi::instance().config.load().race_playback_button
+        && RaceHorseManagerBase::is_race_active()
+        && RaceManagerReplayBase::is_in_race()
         && !HorseRaceInfo::is_start_dash_cached()
         && !HorseRaceInfo::is_finished_cached()
     }
@@ -3513,7 +3516,7 @@ impl Gui {
         let game_view = screen;
 
         let paused = RaceManagerReplayBase::IsPaused(race_manager);
-        let interactable = !RaceManagerReplayBase::playback_gated_cached();
+        let interactable = paused || !RaceManagerReplayBase::playback_gated_cached();
 
         let btn_size = 24.0 * scale;
         let margin = 12.0 * scale;
