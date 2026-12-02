@@ -248,17 +248,23 @@ config_editor:
 
 free_camera:
   settings_title: "Mga Setting sa Free Camera"
-  section_general: "Pangkalahatan"
-  section_race: "Karera"
-  section_keybinds: "Mga keybind sa Windows"
+  section_general: "\uf013 Pangkalahatan"
+  section_live: "\uf130 Concert"
+  section_race: "\uf11e Karera"
+  section_keybinds: "\uf11c Mga Keybind"
   remove_camera_effects: "Tanggalin ang camera effects"
   live_remove_screen_effects: "Tanggalin ang screen effects"
   live_disable_character_teleport: "I-disable ang pag-teleport sa character"
   live_force_all_characters_visible: "Palaging ipakita ang lahat ng mga character"
   show_overlay: "Ipakita ang switch overlay"
+  touch_sensitivity: "Touch sensitivity sa pag-ikot ng camera"
+  lookaround_mode: "Mode ng pagtingin"
+  gyro_sensitivity: "Sensitivity ng gyroscope"
+  accelero_sensitivity: "Sensitivity ng accelermeter"
   selfie_use_head_transform: "Gamitin ang selfie stick sa mode na \"Sundan ang Character\""
   mode_selfie_stick: "Sundan ang Character"
   mouse_speed: "Bilis ng mouse"
+  reset_on_race_end: "I-reset ang camera sa pagkatapos ng karera"
   live_fov: "FOV sa Concert"
   race_fov: "FOV sa Karera"
   key_move_forward: "Lumipat padiretso"
@@ -280,7 +286,6 @@ free_camera:
   key_reset: "I-reset ang camera position"
   key_reverse: "Baliktaran ang follow camera perspective (harapan <-> likuran)"
   cheatsheet_title: "Cheatsheet sa Free Camera"
-
   cheatsheet_contents: |
     # Cheatsheet sa Free Camera
     Gumagana lang ang feature na ito sa **Mga Karera** or **Live Concerts**.
@@ -320,6 +325,14 @@ free_camera:
     * **D-Pad Left:** Nakaraang target *(Follow Camera at First Person)*
     * **D-Pad Up:** Susunod na bahagi ng katawan *(Follow Camera lang)*
     * **D-Pad Down:** Nakaraang bahagi ng katawan *(Follow Camera lang)*
+
+    ---
+
+    ## Touch Controls (Android)
+    I-enable ang **Freecam touch controls** sa Free Camera Settings para ipakita ang **Freecam** toggle  button sa itaas at i-enable ang touch gestures:
+    * **1-Finger Drag:** Tumingin
+    * **2-Finger Pinch:** Itaas / ibaba ang FOV
+    * **On-screen D-Pad & Up / Down:** Galawin ang camera (Sinusuportahan ang sabay-sabay na pagtingin at multi-touch hold)
 
 ingame_webview_dialog:
   open_browser: "Buksan ang Browser"

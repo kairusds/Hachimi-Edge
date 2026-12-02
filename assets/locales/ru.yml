@@ -52,6 +52,8 @@ high: "Высокое"
 circle: "Круглые"
 hard: "Жёсткие"
 soft: "Мягкие"
+gyroscope: "Гироскоп"
+accelerometer: "Акселерометр"
 
 menu:
   check_for_updates: "\uf0aa Проверить обновления"
@@ -362,15 +364,23 @@ race_stat_hud:
 
 free_camera:
   settings_title: "Настройки свободной камеры"
-  section_general: "Основные"
-  section_live: "Концерты"
-  section_race: "Забеги"
-  section_keybinds: "Клавиши Windows"
+  section_general: "\uf013 Основные"
+  section_live: "\uf130 Концерты"
+  section_race: "\uf11e Забеги"
+  section_keybinds: "\uf11c Клавиши"
   remove_camera_effects: "Убрать эффекты камеры"
   live_remove_screen_effects: "Убрать эффекты экрана"
   live_disable_character_teleport: "Отключить телепортацию персонажей"
   live_force_all_characters_visible: "Всегда показывать всех персонажей"
   show_overlay: "Показывать оверлей при переключении"
+  touch_controls_toggle: "\uf085 Своб. камера"
+  android_controls_button: "Сенсорное управление"
+  touch_sensitivity: "Чувствительность камеры"
+  lookaround_mode: "Режим поворота камеры"
+  gyro_sensitivity: "Чувствительность гироскопа"
+  gyro_deadzone: "Мёртвая зона гироскопа"
+  accelero_sensitivity: "Чувствительность акселерометра"
+  accelero_deadzone: "Мёртвая зона акселерометра"
   selfie_use_head_transform: "Использовать селфи-палку при следовании"
   mode: "Режим"
   mode_free: "Свободное перемещение"
@@ -396,6 +406,7 @@ free_camera:
   live_follow_smooth_pos_step: "Сглаживание позиции"
   live_first_person_offset: "Смещение камеры от первого лица"
   race_target_index: "Индекс цели в забегах (-1 = авто)"
+  reset_on_race_end: "Сбрасывать в конце забега"
   race_follow_offset: "Смещение камеры следования"
   race_follow_distance: "Дистанция следования"
   race_first_person_lookat_offset: "Смещение осмотра"
@@ -467,6 +478,14 @@ free_camera:
     * **Влево:** Предыдущая цель *(при следовании и от первого лица)*
     * **Вверх:** Следующая часть тела *(только при следовании)*
     * **Вниз:** Предыдущая часть тела *(только при следовании)*
+
+    ---
+
+    ## Сенсорное управление (Android)
+    Включите сенсорное управление в настройках свободной камеры, чтобы активировать соответствующую кнопку **Своб. камера** и жесты управления:
+    * **Один палец (перетаскивание):** Осмотреться
+    * **Два пальца (щипок):** Увеличить / уменьшить FOV
+    * **Экранная крестовина, кнопки Вверх / Вниз:** Двигать камеру (поддерживает мультитач)
 
 excludes_editor:
   title: "Редактор исключений"

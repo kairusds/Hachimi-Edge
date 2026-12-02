@@ -88,34 +88,34 @@ mod LowResolutionCamera;
 
 #[cfg(target_os = "windows")]
 mod PaymentUtility;
-#[cfg(target_os = "windows")]
+pub mod ILiveTimelineGroupDataWithName;
+pub mod LiveTimelineKeyObjectData;
+pub mod LiveTimelineKeyObjectDataList;
+pub mod LiveTimelineObjectData;
 mod LiveTimelineControl;
-#[cfg(target_os = "windows")]
+mod LiveTimelineCamera;
 pub mod LiveTimelineWorkSheet;
-#[cfg(target_os = "windows")]
 pub mod LiveTimelineKeyPostFilmDataList;
-#[cfg(target_os = "windows")]
 pub mod LiveTimelineKeyCameraPositionData;
-#[cfg(target_os = "windows")]
 mod LiveTimelineKeyCameraLookAtData;
-#[cfg(target_os = "windows")]
 mod LiveTimelineKeyMultiCameraPositionData;
-#[cfg(target_os = "windows")]
+mod CameraLookAt;
+pub mod LiveA2UController;
+pub mod LiveCameraCullingLayer_Helper;
+pub mod LiveFadeController;
+pub mod LiveFlashController;
+pub mod MultiCameraComposite;
 mod CharacterObject;
-#[cfg(target_os = "windows")]
 mod LiveModelController;
-#[cfg(target_os = "windows")]
+pub mod TransformCanceler;
 pub mod ModelController;
-#[cfg(target_os = "windows")]
-mod RaceCameraManager;
+pub mod RaceCameraManager;
 #[cfg(target_os = "windows")]
 mod RaceCameraEventBase;
-#[cfg(target_os = "windows")]
 mod RaceModelController;
-#[cfg(target_os = "windows")]
-mod RaceViewBase;
-#[cfg(target_os = "windows")]
+pub mod RaceViewBase;
 mod RaceEffectManager;
+pub mod RaceResultScene;
 pub mod HorseData;
 pub mod HorseRaceInfo;
 pub mod JikkyoControllerBase;
@@ -274,7 +274,6 @@ pub fn init() {
         StandaloneWindowResize::init(image);
         GallopInput::init(image);
         InputSystemManager::init(image);
-        BackKeyInputManager::init(image);
         WindowsGamepadControl::init(image);
         PaymentUtility::init(image);
         Connecting::init(image);
@@ -282,23 +281,37 @@ pub fn init() {
         DownloadView::init(image);
         DownloadErrorProcessor::init(image);
         MainGameInitializer::init(image);
-        LiveTimelineControl::init(image);
-        LiveTimelineWorkSheet::init(image);
-        LiveTimelineKeyPostFilmDataList::init(image);
-        LiveTimelineKeyCameraPositionData::init(image);
-        LiveTimelineKeyCameraLookAtData::init(image);
-        LiveTimelineKeyMultiCameraPositionData::init(image);
-        CharacterObject::init(image);
-        LiveModelController::init(image);
-        ModelController::init(image);
-        RaceCameraManager::init(image);
-        RaceCameraEventBase::init(image);
-        RaceModelController::init(image);
-        RaceViewBase::init(image);
-        RaceEffectManager::init(image);
         TitleViewController::init(image);
         PartsScheduleBookAutoPlayScreen::init(image);
+        RaceCameraEventBase::init(image);
+        BackKeyInputManager::init(image);
     }
+    ILiveTimelineGroupDataWithName::init(image);
+    LiveTimelineKeyObjectData::init(image);
+    LiveTimelineKeyObjectDataList::init(image);
+    LiveTimelineObjectData::init(image);
+    LiveTimelineControl::init(image);
+    LiveTimelineCamera::init(image);
+    LiveTimelineWorkSheet::init(image);
+    LiveTimelineKeyPostFilmDataList::init(image);
+    LiveTimelineKeyCameraPositionData::init(image);
+    LiveTimelineKeyCameraLookAtData::init(image);
+    LiveTimelineKeyMultiCameraPositionData::init(image);
+    CameraLookAt::init(image);
+    LiveA2UController::init(image);
+    LiveCameraCullingLayer_Helper::init(image);
+    LiveFadeController::init(image);
+    LiveFlashController::init(image);
+    MultiCameraComposite::init(image);
+    CharacterObject::init(image);
+    LiveModelController::init(image);
+    TransformCanceler::init(image);
+    ModelController::init(image);
+    RaceCameraManager::init(image);
+    RaceModelController::init(image);
+    RaceViewBase::init(image);
+    RaceEffectManager::init(image);
+    RaceResultScene::init(image);
     HorseData::init(image);
     HorseRaceInfo::init(image);
     JikkyoControllerBase::init(image);

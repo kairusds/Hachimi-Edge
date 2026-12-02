@@ -171,6 +171,61 @@ macro_rules! def_field_object_accessors {
     };
 }
 
+#[allow(unused_macros)]
+macro_rules! def_static_field_value_accessors {
+    ($get_name:ident, $set_name:ident, $field:ident, $t:ty) => {
+        static mut $field: *mut FieldInfo = 0 as _;
+        pub fn $get_name() -> $t {
+            crate::il2cpp::symbols::get_static_field_value(unsafe {
+            $field })
+        }
+
+        pub fn $set_name(value: $t) {
+            crate::il2cpp::symbols::set_static_field_value(unsafe {
+            $field }, value)
+        }
+    };
+    (get $get_name:ident, $field:ident, $t:ty) => {
+        static mut $field: *mut FieldInfo = 0 as _;
+        pub fn $get_name() -> $t {
+            crate::il2cpp::symbols::get_static_field_value(unsafe {
+            $field })
+        }
+    };
+    (set $set_name:ident, $field:ident, $t:ty) => {
+        static mut $field: *mut FieldInfo = 0 as _;
+        pub fn $set_name(value: $t) {
+            crate::il2cpp::symbols::set_static_field_value(unsafe {
+            $field }, value)
+        }
+    };
+}
+
+macro_rules! def_static_field_object_accessors {
+    ($get_name:ident, $set_name:ident, $field:ident, $t:ty) => {
+        static mut $field: *mut FieldInfo = 0 as _;
+        pub fn $get_name() -> *mut $t {
+            crate::il2cpp::symbols::get_static_field_object_value(unsafe { $field })
+        }
+
+        pub fn $set_name(value: *mut $t) {
+            crate::il2cpp::symbols::set_static_field_object_value(unsafe { $field }, value)
+        }
+    };
+    (get $get_name:ident, $field:ident, $t:ty) => {
+        static mut $field: *mut FieldInfo = 0 as _;
+        pub fn $get_name() -> *mut $t {
+            crate::il2cpp::symbols::get_static_field_object_value(unsafe { $field })
+        }
+    };
+    (set $set_name:ident, $field:ident, $t:ty) => {
+        static mut $field: *mut FieldInfo = 0 as _;
+        pub fn $set_name(value: *mut $t) {
+            crate::il2cpp::symbols::set_static_field_object_value(unsafe { $field }, value)
+        }
+    };
+}
+
 pub mod mscorlib;
 
 pub mod UnityEngine_CoreModule;
@@ -184,7 +239,6 @@ pub mod Unity_TextMeshPro;
 
 #[cfg(target_os = "windows")]
 pub mod UnityEngine_InputLegacyModule;
-#[cfg(target_os = "windows")]
 pub mod Unity_InputSystem;
 
 pub mod LibNative_Runtime;
@@ -216,10 +270,8 @@ pub fn init() {
     Unity_TextMeshPro::init();
 
     #[cfg(target_os = "windows")]
-    {
-        UnityEngine_InputLegacyModule::init();
-        Unity_InputSystem::init();
-    }
+    UnityEngine_InputLegacyModule::init();
+    Unity_InputSystem::init();
 
     // Umamusume
     LibNative_Runtime::init();

@@ -52,6 +52,8 @@ high: "Alta"
 circle: "Circular"
 hard: "Dura"
 soft: "Suave"
+gyroscope: "Giroscópio"
+accelerometer: "Acelerômetro"
 
 menu:
   check_for_updates: "\uf0aa Buscar atualizações"
@@ -371,15 +373,23 @@ race_stat_hud:
 
 free_camera:
   settings_title: "Configurações da câmera livre"
-  section_general: "Geral"
-  section_live: "Show"
-  section_race: "Corrida"
-  section_keybinds: "Atalhos do Windows"
+  section_general: "\uf013 Geral"
+  section_live: "\uf130 Show"
+  section_race: "\uf11e Corrida"
+  section_keybinds: "\uf11c Atalhos do teclado"
   remove_camera_effects: "Desabilitar efeitos da câmera"
   live_remove_screen_effects: "Desabilitar efeitos da tela"
   live_disable_character_teleport: "Desabilitar teleporte de personagens"
   live_force_all_characters_visible: "Sempre mostrar todas as personagens"
   show_overlay: "Mostrar aviso de troca de câmera"
+  touch_controls_toggle: "\uf085 Câmera livre"
+  android_controls_button: "Controles por toque"
+  touch_sensitivity: "Sensibilidade do toque para olhar ao redor"
+  lookaround_mode: "Modo de olhar ao redor"
+  gyro_sensitivity: "Sensibilidade do giroscópio"
+  gyro_deadzone: "Zona morta do giroscópio"
+  accelero_sensitivity: "Sensibilidade do acelerômetro"
+  accelero_deadzone: "Zona morta do acelerômetro"
   selfie_use_head_transform: "Usar bastão de selfie no modo \"Acompanhar Personagem\""
   mode: "Modo"
   mode_free: "Movimento livre"
@@ -405,6 +415,7 @@ free_camera:
   live_follow_smooth_pos_step: "Suavização da posição da câmera de acompanhamento"
   live_first_person_offset: "Deslocamento da visão em primeira pessoa"
   race_target_index: "Índice do alvo da corrida (-1 = automático)"
+  reset_on_race_end: "Redefinir ao fim da corrida"
   race_follow_offset: "Deslocamento da câmera de acompanhamento na corrida"
   race_follow_distance: "Distância da câmera de acompanhamento na corrida"
   race_first_person_lookat_offset: "Deslocamento da visão em primeira pessoa na corrida"
@@ -476,6 +487,14 @@ free_camera:
     * **Direcional esquerdo:** Alvo anterior *(Câmera de Acompanhamento e Primeira Pessoa)*
     * **Direcional para cima:** Próxima parte do corpo *(apenas Câmera de Acompanhamento)*
     * **Direcional para baixo:** Parte do corpo anterior *(apenas Câmera de Acompanhamento)*
+
+    ---
+
+    ## Controles por toque (Android)
+    Ative os **controles por toque da câmera livre** nas Configurações da Câmera Livre para exibir o botão **Câmera Livre** no topo da tela e habilitar os gestos de toque:
+    * **Arrastar com 1 dedo:** Olhar ao redor
+    * **Pinça com 2 dedos:** Aumentar / diminuir o FOV
+    * **Setas direcionais e botões Cima / Baixo:** Mover a câmera (suporta olhar arrastando e segurar com vários dedos ao mesmo tempo)
 
 excludes_editor:
   title: "Editor de exceções"
