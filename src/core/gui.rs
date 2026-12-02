@@ -3263,7 +3263,7 @@ impl Gui {
             }
         }
 
-        if !Director::is_live_playing() {
+        if !Director::is_live_playing() || !config.live_slider {
             IS_LIVE_SLIDER_ACTIVE.store(false, atomic::Ordering::Release);
             live_utils::reset_live_drag_state();
             return;
@@ -4576,7 +4576,7 @@ impl Gui {
         let config = Hachimi::instance().config.load();
         let slider_visible = IS_LIVE_SLIDER_ACTIVE.load(atomic::Ordering::Acquire)
             || Self::race_slider_showing()
-            || (live_scene && config.live_slider_always_show);
+            || (live_scene && config.live_slider && config.live_slider_always_show);
 
         let base_bottom = if is_landscape {
             (screen.height() * 0.11).clamp(36.0 * touch_scale, 56.0 * touch_scale)
@@ -6884,7 +6884,13 @@ impl ConfigEditor {
                 ui.end_row();
             }
 
-            if should_show_option(search, &t!("config_editor.live_slider_always_show")) {
+            if should_show_option(search, &t!("config_editor.live_slider")) {
+                ui.label(t!("config_editor.live_slider"));
+                ui.checkbox(&mut config.live_slider, "");
+                ui.end_row();
+            }
+
+            if should_show_option(search, &t!("config_editor.live_slider_always_show")) && config.live_slider {
                 ui.label(t!("config_editor.live_slider_always_show"));
                 ui.checkbox(&mut config.live_slider_always_show, "");
                 ui.end_row();

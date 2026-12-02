@@ -933,6 +933,8 @@ pub struct Config {
     pub ui_animation_scale: f32,
     #[serde(default)]
     pub trainer_live_landscape: bool,
+    #[serde(default = "Config::default_true")]
+    pub live_slider: bool,
     #[serde(default)]
     pub live_slider_always_show: bool,
     #[serde(default)]

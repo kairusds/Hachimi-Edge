@@ -253,6 +253,7 @@ config_editor:
   race_playback_button: "Кнопка паузы забега"
   race_playback_key_enable: "Включить клавишу паузы забега"
   race_playback_key: "Клавиша паузы забега"
+  live_slider: "Показывать ползунок концертов"
   live_slider_always_show: "Всегда показывать ползунок концертов"
   live_playback_loop: "Зацикливать концерты"
   champions_live_show_text: "Заменить надпись концерта Встречи Чемпионов"

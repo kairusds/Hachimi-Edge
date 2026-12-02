@@ -234,6 +234,7 @@ config_editor:
     Android 端，可连续三次点击屏幕右上角。
     对于配备键盘的 PC/Android 设备，默认按键为 Insert，并可在 GUI 或配置文件中进行更改。
   hide_ingame_ui_hotkey_bind: "隐藏游戏内 UI 快捷键绑定"
+  live_slider: "显示 Live 进度条"
   live_slider_always_show: "始终显示 Live 进度条"
   live_playback_loop: "循环播放 Live 演出"
   champions_live_show_text: "覆盖大赛 Live 文本"

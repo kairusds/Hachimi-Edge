@@ -224,6 +224,7 @@ config_editor:
     For Android, you can triple tap the top right of the screen.
     For PC/Android with keyboard, it's the Insert key by default and can be configured in the gui or config.
   hide_ingame_ui_hotkey_bind: "UI 숨기기"
+  live_slider: "라이브중 하단에 슬라이더바 표시"
   live_slider_always_show: "라이브중 항상 하단에 슬라이더바 표시"
   live_playback_loop: "라이브 반복 재생"
   champions_live_show_text: "챔미 위닝 라이브 고증 변경"

@@ -243,6 +243,7 @@ config_editor:
   race_playback_button: "Botón de pausa/reanudación de la repetición de carreras"
   race_playback_key_enable: "Activar tecla para pausar/reanudar la repetición de carreras"
   race_playback_key: "Tecla para pausar/reanudar la repetición de carreras"
+  live_slider: "Mostrar la barra de reproducción en conciertos"
   live_slider_always_show: "Mostrar siempre la barra de reproducción en conciertos"
   live_playback_loop: "Reproducir conciertos en bucle"
   champions_live_show_text: "Reemplazar textos del concierto (Champions Meeting)"
