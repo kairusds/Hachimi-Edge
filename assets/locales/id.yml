@@ -198,6 +198,7 @@ config_editor:
     Untuk Android, kamu bisa mengetuk tiga kali di bagian kanan atas layar.
     Untuk PC/Android dengan keyboard, gunakan Insert dan bisa disetel di GUI atau konfig.
   hide_ingame_ui_hotkey_bind: "Sembunyikan kunci pintasan UI dalam game"
+  live_slider: "Tampilkan pemutar saat konser"
   live_slider_always_show: "Selalu tampilkan pemutar saat konser"
   live_playback_loop: "Ulang pemutaran konser"
   champions_live_show_text: "Ganti teks konser Champions Meeting"

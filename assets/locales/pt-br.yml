@@ -269,6 +269,7 @@ config_editor:
   race_playback_slider_always: "Sempre mostrar barra de progresso nas corridas"
   race_playback_key_enable: "Atalho para pausar as corridas"
   race_playback_key: "Tecla para pausar as corridas"
+  live_slider: "Mostrar barra de progresso nos shows"
   live_slider_always_show: "Sempre mostrar barra de progresso nos shows"
   live_playback_loop: "Reproduzir shows em loop"
   champions_live_show_text: "Substituir textos do show da Champions Meeting"

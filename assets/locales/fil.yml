@@ -212,6 +212,7 @@ config_editor:
   ingame_webview: "Buksan ang mga link ng Umamusume (balita, tulong, gacha, atbp.) sa webview"
   trainer_live_landscape: "Pilitin ang landscape mode sa concert na \"Meni Shuki Rush!\""
   force_orientation_mode: "Pilitin ang orientation mode"
+  live_slider: "Ipakita ang slider sa Live Concert"
   live_slider_always_show: "Palaging ipakita ang slider sa Live Concert"
   race_stad_hud_toggle_button: "Race Stat HUD - Ipakita ang toggle button"
   race_stat_hud_toggle_key: "Race Stat HUD - Keybind sa pag-toggle"
