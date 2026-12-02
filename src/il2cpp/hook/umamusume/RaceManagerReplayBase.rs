@@ -210,6 +210,13 @@ pub fn playback_gated(race_manager: *mut Il2CppObject) -> bool {
 
 static PLAYBACK_GATED_CACHE: AtomicBool = AtomicBool::new(false);
 static IN_RACE: AtomicBool = AtomicBool::new(false);
+static IS_PAUSED: AtomicBool = AtomicBool::new(false);
+
+pub fn clear_cache() {
+    PLAYBACK_GATED_CACHE.store(false, Ordering::Release);
+    IN_RACE.store(false, Ordering::Release);
+    IS_PAUSED.store(false, Ordering::Release);
+}
 
 fn is_story_race() -> bool {
     let race_info = RaceManager::get_RaceInfo();
@@ -225,23 +232,25 @@ extern "C" fn OnClickSkipButton(this: *mut Il2CppObject) {
 }
 
 pub fn refresh_playback_gated_cache() {
-    if !RaceHorseManagerBase::is_race_active() || is_story_race() {
-        PLAYBACK_GATED_CACHE.store(false, Ordering::Release);
-        IN_RACE.store(false, Ordering::Release);
+    if !RaceHorseManagerBase::is_race_active() || RaceManager::get_RaceInfo().is_null() || is_story_race() {
+        clear_cache();
         return;
     }
     let race_manager = RaceManager::instance();
-    if !is_replay(race_manager) {
-        PLAYBACK_GATED_CACHE.store(false, Ordering::Release);
-        IN_RACE.store(false, Ordering::Release);
+    if !is_replay(race_manager) || RaceManager::get__horseManager(race_manager).is_null() {
+        clear_cache();
         return;
     }
-    let in_race = get_State(race_manager) == RaceDefine::RaceState_Race;
-    let auto_resume = HorseRaceInfo::is_finished_cached() || !in_race || !SceneManager::is_race_scene_family();
-    if IsPaused(race_manager) && auto_resume {
+    let state = get_State(race_manager);
+    let in_race = state == RaceDefine::RaceState_Race;
+    let auto_resume = HorseRaceInfo::is_finished_cached() || state > RaceDefine::RaceState_Race || !SceneManager::is_race_scene_family();
+    let mut paused = IsPaused(race_manager);
+    if paused && auto_resume {
         ResumeRace(race_manager);
+        paused = false;
     }
     IN_RACE.store(in_race, Ordering::Release);
+    IS_PAUSED.store(paused, Ordering::Release);
     PLAYBACK_GATED_CACHE.store(playback_gated(race_manager), Ordering::Release);
 }
 
@@ -251,6 +260,10 @@ pub fn playback_gated_cached() -> bool {
 
 pub fn is_in_race() -> bool {
     IN_RACE.load(Ordering::Acquire)
+}
+
+pub fn is_paused() -> bool {
+    IS_PAUSED.load(Ordering::Acquire)
 }
 
 pub fn toggle_playback() {
