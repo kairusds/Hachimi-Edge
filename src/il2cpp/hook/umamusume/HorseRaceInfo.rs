@@ -50,6 +50,9 @@ def_method_wrapper_fn!(get_PrevOrder, GET_PREVORDER_ADDR, i32, this: *mut Il2Cpp
 def_method_wrapper_fn!(IsFinished, ISFINISHED_ADDR, bool, this: *mut Il2CppObject);
 
 pub fn player_horse_index(horse_manager: *mut Il2CppObject, count: usize) -> usize {
+    if RaceManager::get_RaceInfo().is_null() {
+        return 0;
+    }
     let player_idx = RaceHorseManagerBase::GetPlayerHorseIndex(horse_manager);
     if player_idx >= 0 && (player_idx as usize) < count {
         player_idx as usize
@@ -128,7 +131,7 @@ static RACE_FINISHED_CACHE: AtomicBool = AtomicBool::new(true);
 static RACE_START_DASH_CACHE: AtomicBool = AtomicBool::new(false);
 
 pub fn refresh_race_state_cache() {
-    if !RaceHorseManagerBase::is_race_active() {
+    if !RaceHorseManagerBase::is_race_active() || RaceManager::get_RaceInfo().is_null() {
         RACE_FINISHED_CACHE.store(true, Ordering::Release);
         RACE_START_DASH_CACHE.store(false, Ordering::Release);
         return;

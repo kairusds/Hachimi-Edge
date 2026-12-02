@@ -3479,16 +3479,8 @@ impl Gui {
     }
 
     fn race_playback_button_showing() -> bool {
-        if !UmaSceneManager::is_race_scene_family() {
-            return false;
-        }
-        let race_manager = RaceManager::instance();
-        if race_manager.is_null()
-            || RaceManager::get__horseManager(race_manager).is_null() {
-            return false;
-        }
-
         Hachimi::instance().config.load().race_playback_button
+        && UmaSceneManager::is_race_scene_family()
         && RaceHorseManagerBase::is_race_active()
         && RaceManagerReplayBase::is_in_race()
         && !HorseRaceInfo::is_start_dash_cached()
@@ -3499,9 +3491,6 @@ impl Gui {
         if !Self::race_playback_button_showing() {
             return;
         }
-
-        let race_manager = RaceManager::instance();
-        if race_manager.is_null() { return; }
 
         let scale = get_scale(ctx);
         let screen = ctx.viewport_rect();
@@ -3515,7 +3504,7 @@ impl Gui {
         #[cfg(target_os = "android")]
         let game_view = screen;
 
-        let paused = RaceManagerReplayBase::IsPaused(race_manager);
+        let paused = RaceManagerReplayBase::is_paused();
         let interactable = paused || !RaceManagerReplayBase::playback_gated_cached();
 
         let btn_size = 24.0 * scale;

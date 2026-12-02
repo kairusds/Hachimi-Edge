@@ -23,6 +23,7 @@ extern "C" fn RaceHorseManagerBase_Init(this: *mut Il2CppObject, raceInfo: *mut 
 type RaceHorseManagerBase_ReleaseFn = extern "C" fn(this: *mut Il2CppObject);
 extern "C" fn RaceHorseManagerBase_Release(this: *mut Il2CppObject) {
     RACE_ACTIVE.store(false, Ordering::Release);
+    super::RaceManagerReplayBase::clear_cache();
     get_orig_fn!(RaceHorseManagerBase_Release, RaceHorseManagerBase_ReleaseFn)(this);
 }
 
