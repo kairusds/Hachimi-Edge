@@ -1,6 +1,6 @@
 [package]
 name = "hachimi"
-version = "0.34.2"
+version = "0.34.3"
 edition = "2021"
 
 [lib]
