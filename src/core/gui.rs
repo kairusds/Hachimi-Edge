@@ -225,7 +225,10 @@ pub fn race_slider_drain() {
 
     let mut settle_target: Option<f32> = None;
     if seek_pending {
-        let target_time = f32::from_bits(RACE_SLIDER_TARGET_TIME.load(atomic::Ordering::Acquire));
+        let mut target_time = f32::from_bits(RACE_SLIDER_TARGET_TIME.load(atomic::Ordering::Acquire));
+        if let Some(max_time) = RaceSimulateReader::replay_max_seek_time(race_manager) {
+            target_time = target_time.clamp(0.0, max_time);
+        }
         if RaceManagerReplayBase::seek_sync(target_time) {
             RACE_SLIDER_LAST_APPLIED.store(target_time.to_bits(), atomic::Ordering::Release);
             RACE_SLIDER_SEEK_FAULTED.store(false, atomic::Ordering::Release);
@@ -3364,15 +3367,18 @@ impl Gui {
 
     fn run_race_slider(&mut self, ctx: &egui::Context) {
         if !Self::race_slider_showing() {
-            RACE_SLIDER_DRAGGING.store(false, atomic::Ordering::Release);
+            let was_dragging = RACE_SLIDER_DRAGGING.swap(false, atomic::Ordering::AcqRel);
             RACE_SLIDER_PENDING.store(false, atomic::Ordering::Release);
-            RACE_SLIDER_END_REQUESTED.store(false, atomic::Ordering::Release);
-            RACE_SLIDER_PAUSE_DEPTH.store(0, atomic::Ordering::Release);
-            RACE_SLIDER_LAST_APPLIED.store(0, atomic::Ordering::Release);
-            RACE_SLIDER_DRAG_START_TIME.store(0, atomic::Ordering::Release);
-            RACE_SLIDER_SEEK_FAULTED.store(false, atomic::Ordering::Release);
-            RACE_SLIDER_MUSIC_TIME.store(0, atomic::Ordering::Release);
-            RACE_SLIDER_MUSIC_VALID.store(false, atomic::Ordering::Release);
+            if was_dragging {
+                RACE_SLIDER_END_REQUESTED.store(true, atomic::Ordering::Release);
+            } else if !RACE_SLIDER_END_REQUESTED.load(atomic::Ordering::Acquire) {
+                RACE_SLIDER_PAUSE_DEPTH.store(0, atomic::Ordering::Release);
+                RACE_SLIDER_LAST_APPLIED.store(0, atomic::Ordering::Release);
+                RACE_SLIDER_DRAG_START_TIME.store(0, atomic::Ordering::Release);
+                RACE_SLIDER_SEEK_FAULTED.store(false, atomic::Ordering::Release);
+                RACE_SLIDER_MUSIC_TIME.store(0, atomic::Ordering::Release);
+                RACE_SLIDER_MUSIC_VALID.store(false, atomic::Ordering::Release);
+            }
             return;
         }
 
@@ -3387,7 +3393,7 @@ impl Gui {
         let reader = RaceHorseManagerReplay::get__reader(horse_manager);
         if reader.is_null() { return; }
 
-        let total = RaceSimulateReader::GetLastFrameTime(reader);
+        let total = RaceSimulateReader::max_seek_time(reader);
         if total <= 0.0 { return; }
 
         let cut_in_playing = RaceManagerReplayBase::get_IsPlayingCutIn(race_manager);

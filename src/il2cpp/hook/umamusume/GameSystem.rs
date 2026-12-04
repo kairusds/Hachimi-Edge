@@ -12,7 +12,7 @@ use super::Director;
 // pub static GAME_INITIALIZED: AtomicBool = AtomicBool::new(false);
 
 use super::GraphicSettings::{self, MsaaQuality};
-use super::{HorseRaceInfo, RaceManagerReplayBase, SceneManager};
+use super::{HorseRaceInfo, RaceHorseManagerBase, RaceManagerReplayBase, RaceResultScene, SceneManager};
 
 static mut CLASS: *mut Il2CppClass = 0 as _;
 pub fn class() -> *mut Il2CppClass {
@@ -27,7 +27,14 @@ pub fn instance() -> *mut Il2CppObject {
 }
 
 static mut SOFTWARERESET_ADDR: usize = 0;
-impl_addr_wrapper_fn!(SoftwareReset, SOFTWARERESET_ADDR, (), this: *mut Il2CppObject);
+impl_addr_wrapper_fn!(software_reset_orig, SOFTWARERESET_ADDR, (), this: *mut Il2CppObject);
+pub fn SoftwareReset(this: *mut Il2CppObject) {
+    RaceHorseManagerBase::clear_active();
+    RaceManagerReplayBase::clear_cache();
+    RaceResultScene::clear_active();
+    HorseRaceInfo::refresh_race_state_cache();
+    software_reset_orig(this);
+}
 def_field_object_accessors!(get get__sceneManagerInstance, _SCENEMANAGERINSTANCE_FIELD, Il2CppObject);
 
 type GameSystemUpdateFn = extern "C" fn(this: *mut Il2CppObject);
