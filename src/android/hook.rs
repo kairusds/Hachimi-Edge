@@ -5,7 +5,7 @@ use std::{
 
 use jni::sys::{jint, JNINativeMethod, JNIEnv, jclass};
 
-use crate::{android::gui_impl::input_hook, core::{Error, Hachimi, Interceptor}};
+use crate::{android::gui_impl::{input_hook, vulkan_hook}, core::{Error, Hachimi, Interceptor}};
 use super::utils;
 
 const LINKER_MODULE: &str = if cfg!(target_pointer_width = "64") {
@@ -111,6 +111,7 @@ fn init_internal(env: *mut jni::sys::JNIEnv) -> Result<(), Error> {
         info!("Hooking JNINativeInterface RegisterNatives");
         let register_natives_addr = unsafe { (**env).RegisterNatives.unwrap() as usize };
         hachimi.interceptor.hook(register_natives_addr, JNINativeInterface_RegisterNatives as usize)?;
+        vulkan_hook::init();
     }
 
     Ok(())
