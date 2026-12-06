@@ -10,6 +10,10 @@ pub fn is_race_active() -> bool {
     RACE_ACTIVE.load(Ordering::Acquire)
 }
 
+pub fn clear_active() {
+    RACE_ACTIVE.store(false, Ordering::Release);
+}
+
 def_method_wrapper_fn!(GetHorseRaceInfos, GET_HORSE_RACE_INFOS_ADDR, *mut Il2CppArray, this: *mut Il2CppObject);
 def_method_wrapper_fn!(GetPlayerHorseIndex, GET_PLAYER_HORSE_INDEX_ADDR, i32, this: *mut Il2CppObject);
 
@@ -22,7 +26,7 @@ extern "C" fn RaceHorseManagerBase_Init(this: *mut Il2CppObject, raceInfo: *mut 
 
 type RaceHorseManagerBase_ReleaseFn = extern "C" fn(this: *mut Il2CppObject);
 extern "C" fn RaceHorseManagerBase_Release(this: *mut Il2CppObject) {
-    RACE_ACTIVE.store(false, Ordering::Release);
+    clear_active();
     super::RaceManagerReplayBase::clear_cache();
     get_orig_fn!(RaceHorseManagerBase_Release, RaceHorseManagerBase_ReleaseFn)(this);
 }

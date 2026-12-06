@@ -119,6 +119,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d92bec98840b8f03a5ff5413de5293bfcd8bf96467cf5452609f939ec6f5de16"
 
 [[package]]
+name = "ash"
+version = "0.38.0+1.3.281"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0bb44936d800fea8f016d7f2311c6a4f97aebd5dc86f09906139ec848cf3a46f"
+
+[[package]]
 name = "atomic_float"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -511,6 +517,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "egui-ash-renderer"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "598d16e7691705baf20e797a377890a16db80806b30648c0c002f6d6cbd0a28d"
+dependencies = [
+ "ash",
+ "egui",
+ "log",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "egui-directx11"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -827,10 +845,11 @@ dependencies = [
 
 [[package]]
 name = "hachimi"
-version = "0.34.2"
+version = "0.34.3"
 dependencies = [
  "android_logger",
  "arc-swap",
+ "ash",
  "atomic_float",
  "blake3",
  "cc",
@@ -840,6 +859,7 @@ dependencies = [
  "discord-rich-presence",
  "dobby-rs",
  "egui",
+ "egui-ash-renderer",
  "egui-directx11",
  "egui-scale",
  "egui_commonmark",
