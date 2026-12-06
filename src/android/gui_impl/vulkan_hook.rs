@@ -1,6 +1,7 @@
 #![allow(non_snake_case)]
 
 use std::{
+    cell::Cell,
     collections::HashMap,
     error::Error as StdError,
     ffi::CStr,
@@ -10,7 +11,7 @@ use std::{
     slice,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        Mutex, MutexGuard
+        Arc, Mutex, MutexGuard
     }
 };
 
@@ -21,15 +22,57 @@ use once_cell::sync::Lazy;
 
 use crate::core::{Error, Gui, Hachimi};
 
+const ARM64_B_MASK: u32 = 0xfc00_0000;
+const ARM64_B_OP: u32 = 0x1400_0000;
+const ARM64_BL_OP: u32 = 0x9400_0000;
+const ARM64_B_IMM26: u32 = 0x03ff_ffff;
+const ARM64_BTI_MASK: u32 = 0xffff_ff3f;
+const ARM64_BTI_OP: u32 = 0xd503_241f;
+const ARM64_NOP: u32 = 0xd503_201f;
+const ARM64_PACIASP: u32 = 0xd503_233f;
+const ARM64_PACIBSP: u32 = 0xd503_237f;
+const ARM64_AUTIASP: u32 = 0xd503_23bf;
+const ARM64_AUTIBSP: u32 = 0xd503_23ff;
+const ARM64_STP_FP_LR: u32 = 0xa9bf_7bfd;
+const ARM64_MOV_FP_SP: u32 = 0x9100_03fd;
+const ARM64_LDP_FP_LR: u32 = 0xa8c1_7bfd;
+const ARM64_RET: u32 = 0xd65f_03c0;
+const ARM64_RETAA: u32 = 0xd65f_0bff;
+const ARM64_RETAB: u32 = 0xd65f_0fff;
+const THUNK_MAX_HOPS: usize = 4;
+const THUNK_MAX_PADS: usize = 3;
 const IN_FLIGHT_FRAMES: usize = 3;
 
 type VkResult<T> = Result<T, Box<dyn StdError>>;
 
 static VULKAN_GUI_READY: AtomicBool = AtomicBool::new(false);
+static VULKAN_DISABLED: AtomicBool = AtomicBool::new(false);
 static ORIG_GIPA: AtomicUsize = AtomicUsize::new(0);
 static ORIG_GDPA: AtomicUsize = AtomicUsize::new(0);
 static ORIG_CREATE_INSTANCE: AtomicUsize = AtomicUsize::new(0);
 static ORIG_QUEUE_PRESENT_KHR: AtomicUsize = AtomicUsize::new(0);
+static ORIG_QUEUE_SUBMIT: AtomicUsize = AtomicUsize::new(0);
+static ORIG_QUEUE_SUBMIT2: AtomicUsize = AtomicUsize::new(0);
+static ORIG_QUEUE_WAIT_IDLE: AtomicUsize = AtomicUsize::new(0);
+static ORIG_DEVICE_WAIT_IDLE: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+    static IN_VK_HOOK: Cell<bool> = const { Cell::new(false) };
+}
+
+struct HookGuard(bool);
+
+impl HookGuard {
+    fn enter() -> Self {
+        Self(IN_VK_HOOK.with(|flag| flag.replace(true)))
+    }
+}
+
+impl Drop for HookGuard {
+    fn drop(&mut self) {
+        IN_VK_HOOK.with(|flag| flag.set(self.0));
+    }
+}
 
 macro_rules! vk_fn {
     ($func:ident as $ty:ty) => {
@@ -40,8 +83,23 @@ macro_rules! vk_fn {
 struct FrameSync {
     command_buffer: vk::CommandBuffer,
     fence: vk::Fence,
-    render_finished: vk::Semaphore,
     pending_free_textures: Vec<TextureId>
+}
+
+struct PresentOverlay {
+    device: vk::Device,
+    swapchain: vk::SwapchainKHR,
+    image_index: u32,
+    slot: usize,
+    render_finished: vk::Semaphore
+}
+
+struct OverlayFrame<'a> {
+    extent: vk::Extent2D,
+    pre_transform: vk::SurfaceTransformFlagsKHR,
+    pixels_per_point: f32,
+    primitives: &'a [ClippedPrimitive],
+    textures_delta: TexturesDelta
 }
 
 struct DeviceRenderer {
@@ -59,6 +117,8 @@ struct DeviceState {
     physical_device: vk::PhysicalDevice,
     device: ash::Device,
     swapchain_loader: ash::khr::swapchain::Device,
+    orig_submit2: Option<vk::PFN_vkQueueSubmit2>,
+    sync_lock: Arc<Mutex<()>>,
     graphics_queue_family: u32,
     graphics_families: Vec<u32>,
     renderer: Option<DeviceRenderer>
@@ -66,7 +126,8 @@ struct DeviceState {
 
 struct SwapchainTargets {
     image_views: Vec<vk::ImageView>,
-    framebuffers: Vec<vk::Framebuffer>
+    framebuffers: Vec<vk::Framebuffer>,
+    render_finished: Vec<vk::Semaphore>
 }
 
 struct SwapchainState {
@@ -92,6 +153,7 @@ struct VulkanState {
 }
 
 static VULKAN_STATE: Lazy<Mutex<VulkanState>> = Lazy::new(|| Mutex::new(VulkanState::default()));
+static GUI_INIT_LOCK: Mutex<()> = Mutex::new(());
 
 fn lock_state() -> MutexGuard<'static, VulkanState> {
     VULKAN_STATE.lock().unwrap_or_else(|e| {
@@ -100,16 +162,83 @@ fn lock_state() -> MutexGuard<'static, VulkanState> {
     })
 }
 
-fn orig_gipa() -> vk::PFN_vkGetInstanceProcAddr {
-    unsafe { mem::transmute(ORIG_GIPA.load(Ordering::Acquire)) }
+fn gui_instance_safe() -> &'static Mutex<Gui> {
+    if let Some(gui) = Gui::instance() {
+        return gui;
+    }
+    let _guard = lock_sync(&GUI_INIT_LOCK);
+    Gui::instance_or_init("android.menu_open_key")
 }
 
-fn orig_gdpa() -> vk::PFN_vkGetDeviceProcAddr {
-    unsafe { mem::transmute(ORIG_GDPA.load(Ordering::Acquire)) }
+fn lock_sync(mutex: &Mutex<()>) -> MutexGuard<'_, ()> {
+    mutex.lock().unwrap_or_else(|e| {
+        warn!("Vulkan device sync mutex poisoned, recovering");
+        e.into_inner()
+    })
 }
 
-fn orig_create_instance() -> vk::PFN_vkCreateInstance {
-    unsafe { mem::transmute(ORIG_CREATE_INSTANCE.load(Ordering::Acquire)) }
+fn acquire_sync(
+    reentered: bool,
+    sync_lock: &Option<Arc<Mutex<()>>>
+) -> Option<MutexGuard<'_, ()>> {
+    (!reentered)
+        .then(|| sync_lock.as_deref().map(lock_sync))
+        .flatten()
+}
+
+fn device_sync_lock(device: vk::Device) -> Option<Arc<Mutex<()>>> {
+    lock_state()
+        .devices
+        .get(&device.as_raw())
+        .map(|d| Arc::clone(&d.sync_lock))
+}
+
+fn present_sync_lock(queue: vk::Queue, swapchain: Option<vk::SwapchainKHR>) -> Option<Arc<Mutex<()>>> {
+    let state = lock_state();
+    let device = swapchain
+        .and_then(|sc| state.swapchains.get(&sc.as_raw()).map(|s| s.device))
+        .or_else(|| state.queues.get(&queue.as_raw()).map(|q| q.device))?;
+    state
+        .devices
+        .get(&device.as_raw())
+        .map(|d| Arc::clone(&d.sync_lock))
+}
+
+fn orig_gipa() -> Option<vk::PFN_vkGetInstanceProcAddr> {
+    let ptr = match ORIG_GIPA.load(Ordering::Acquire) {
+        0 => Hachimi::instance()
+            .interceptor
+            .get_trampoline_addr(hk_vkGetInstanceProcAddr as usize),
+        a => a
+    };
+    match ptr {
+        0 => None,
+        a => Some(unsafe { mem::transmute::<usize, vk::PFN_vkGetInstanceProcAddr>(a) })
+    }
+}
+
+fn orig_gdpa() -> Option<vk::PFN_vkGetDeviceProcAddr> {
+    let ptr = match ORIG_GDPA.load(Ordering::Acquire) {
+        0 => Hachimi::instance()
+            .interceptor
+            .get_trampoline_addr(hk_vkGetDeviceProcAddr as usize),
+        a => a
+    };
+    match ptr {
+        0 => None,
+        a => Some(unsafe { mem::transmute::<usize, vk::PFN_vkGetDeviceProcAddr>(a) })
+    }
+}
+
+unsafe fn load_atomic_fn<T: Copy>(slot: &AtomicUsize) -> Option<T> {
+    match slot.load(Ordering::Acquire) {
+        0 => None,
+        addr => Some(mem::transmute_copy(&addr))
+    }
+}
+
+fn orig_create_instance() -> Option<vk::PFN_vkCreateInstance> {
+    unsafe { load_atomic_fn(&ORIG_CREATE_INSTANCE) }
 }
 
 unsafe fn resolve_instance_fn<T: Copy>(
@@ -120,7 +249,7 @@ unsafe fn resolve_instance_fn<T: Copy>(
     if let Some(f) = lock_state().instances.get(&instance.as_raw()).map(from_state) {
         return Some(f);
     }
-    orig_gipa()(instance, name.as_ptr()).map(|raw| mem::transmute_copy(&raw))
+    orig_gipa()?(instance, name.as_ptr()).map(|raw| mem::transmute_copy(&raw))
 }
 
 unsafe fn resolve_device_fn<T: Copy>(
@@ -131,7 +260,7 @@ unsafe fn resolve_device_fn<T: Copy>(
     if let Some(f) = lock_state().devices.get(&device.as_raw()).map(from_state) {
         return Some(f);
     }
-    orig_gdpa()(device, name.as_ptr()).map(|raw| mem::transmute_copy(&raw))
+    orig_gdpa()?(device, name.as_ptr()).map(|raw| mem::transmute_copy(&raw))
 }
 
 fn load_unhooked_instance(instance: vk::Instance) -> ash::Instance {
@@ -139,9 +268,10 @@ fn load_unhooked_instance(instance: vk::Instance) -> ash::Instance {
         ash::Instance::load_with(
             |name| {
                 if name == c"vkGetDeviceProcAddr" {
-                    orig_gdpa() as *const c_void
+                    orig_gdpa().map_or(ptr::null(), |f| f as *const c_void)
                 } else {
-                    orig_gipa()(instance, name.as_ptr())
+                    orig_gipa()
+                        .and_then(|gipa| gipa(instance, name.as_ptr()))
                         .map_or(ptr::null(), |f| f as *const c_void)
                 }
             },
@@ -181,38 +311,47 @@ fn rotate_pos(pos: Pos2, lw: f32, lh: f32, pre_transform: vk::SurfaceTransformFl
 }
 
 fn transform_primitives(
-    primitives: &mut [ClippedPrimitive],
+    primitives: &mut Vec<ClippedPrimitive>,
     logical_w: i32,
     logical_h: i32,
     pixels_per_point: f32,
     pre_transform: vk::SurfaceTransformFlagsKHR
 ) {
+    if !pixels_per_point.is_finite() || pixels_per_point <= 0.0 {
+        primitives.clear();
+        return;
+    }
+
     let rotated = pre_transform.intersects(
         vk::SurfaceTransformFlagsKHR::ROTATE_90
             | vk::SurfaceTransformFlagsKHR::ROTATE_180
             | vk::SurfaceTransformFlagsKHR::ROTATE_270
     );
-    if !rotated {
-        return;
-    }
 
     let lw = logical_w as f32 / pixels_per_point;
     let lh = logical_h as f32 / pixels_per_point;
     let bounds = Rect::from_min_max(Pos2::ZERO, Pos2::new(lw, lh));
 
-    for clipped in primitives.iter_mut() {
+    primitives.retain_mut(|clipped| {
         let clamped = clipped.clip_rect.intersect(bounds);
-        clipped.clip_rect = Rect::from_two_pos(
-            rotate_pos(clamped.min, lw, lh, pre_transform),
-            rotate_pos(clamped.max, lw, lh, pre_transform)
-        );
-
-        if let Primitive::Mesh(mesh) = &mut clipped.primitive {
-            for vertex in &mut mesh.vertices {
-                vertex.pos = rotate_pos(vertex.pos, lw, lh, pre_transform);
-            }
+        if !clamped.is_positive() {
+            return false;
         }
-    }
+        if rotated {
+            clipped.clip_rect = Rect::from_two_pos(
+                rotate_pos(clamped.min, lw, lh, pre_transform),
+                rotate_pos(clamped.max, lw, lh, pre_transform)
+            );
+            if let Primitive::Mesh(mesh) = &mut clipped.primitive {
+                for vertex in &mut mesh.vertices {
+                    vertex.pos = rotate_pos(vertex.pos, lw, lh, pre_transform);
+                }
+            }
+        } else {
+            clipped.clip_rect = clamped;
+        }
+        true
+    });
 }
 
 fn create_overlay_render_pass(device: &ash::Device, format: vk::Format) -> Result<vk::RenderPass, vk::Result> {
@@ -263,6 +402,9 @@ fn create_overlay_render_pass(device: &ash::Device, format: vk::Format) -> Resul
 
 fn destroy_swapchain_targets(device: &ash::Device, targets: SwapchainTargets) {
     unsafe {
+        for sem in targets.render_finished {
+            device.destroy_semaphore(sem, None);
+        }
         for fb in targets.framebuffers {
             device.destroy_framebuffer(fb, None);
         }
@@ -272,13 +414,61 @@ fn destroy_swapchain_targets(device: &ash::Device, targets: SwapchainTargets) {
     }
 }
 
-fn destroy_swapchain_state(devices: &HashMap<u64, DeviceState>, sc: SwapchainState) {
-    let Some(targets) = sc.targets else { return };
-    let Some(dev) = devices.get(&sc.device.as_raw()) else { return };
-    if let Some(dr) = dev.renderer.as_ref() {
-        wait_renderer_fences(&dev.device, dr);
+fn take_swapchain_cleanup(
+    devices: &HashMap<u64, DeviceState>,
+    device: vk::Device,
+    targets: Option<SwapchainTargets>
+) -> Option<(ash::Device, Vec<vk::Fence>, Option<SwapchainTargets>)> {
+    let dev = devices.get(&device.as_raw())?;
+    let fences: Vec<vk::Fence> = dev
+        .renderer
+        .as_ref()
+        .map(|dr| dr.frames.iter().map(|f| f.fence).collect())
+        .unwrap_or_default();
+    if fences.is_empty() && targets.is_none() {
+        return None;
     }
-    destroy_swapchain_targets(&dev.device, targets);
+    Some((dev.device.clone(), fences, targets))
+}
+
+fn run_swapchain_cleanup(cleanup: Option<(ash::Device, Vec<vk::Fence>, Option<SwapchainTargets>)>) {
+    let Some((device, fences, targets)) = cleanup else { return };
+    if !fences.is_empty() {
+        if let Err(e) = unsafe { device.wait_for_fences(&fences, true, u64::MAX) } {
+            warn!("Failed waiting for Vulkan overlay fences: {:?}", e);
+        }
+    }
+    if let Some(targets) = targets {
+        destroy_swapchain_targets(&device, targets);
+    }
+}
+
+fn reset_failed_present(overlay: PresentOverlay) {
+    let mut state = lock_state();
+    let VulkanState { devices, swapchains, .. } = &mut *state;
+    let Some(dev) = devices.get(&overlay.device.as_raw()) else { return };
+    let Some(fence) = dev
+        .renderer
+        .as_ref()
+        .and_then(|dr| dr.frames.get(overlay.slot))
+        .map(|f| f.fence) else { return };
+    if let Err(e) = unsafe { dev.device.wait_for_fences(slice::from_ref(&fence), true, u64::MAX) } {
+        warn!("Failed waiting for Vulkan overlay fence after present error: {:?}", e);
+        return;
+    }
+    let new_sem = match unsafe { dev.device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None) } {
+        Ok(sem) => sem,
+        Err(e) => {
+            warn!("Failed recreating Vulkan overlay semaphore: {:?}", e);
+            return;
+        }
+    };
+    let old_sem = swapchains
+        .get_mut(&overlay.swapchain.as_raw())
+        .and_then(|sc| sc.targets.as_mut())
+        .and_then(|t| t.render_finished.get_mut(overlay.image_index as usize))
+        .map(|slot_sem| mem::replace(slot_sem, new_sem));
+    unsafe { dev.device.destroy_semaphore(old_sem.unwrap_or(new_sem), None) };
 }
 
 fn wait_renderer_fences(device: &ash::Device, renderer: &DeviceRenderer) {
@@ -304,7 +494,6 @@ fn destroy_device_renderer(device: &ash::Device, mut dr: DeviceRenderer) {
     drop(dr.renderer);
     unsafe {
         for frame in dr.frames {
-            device.destroy_semaphore(frame.render_finished, None);
             device.destroy_fence(frame.fence, None);
         }
         device.destroy_command_pool(dr.command_pool, None);
@@ -368,21 +557,12 @@ fn init_device_renderer(
             .command_buffer_count(IN_FLIGHT_FRAMES as u32);
         let cmd_buffers = unsafe { device.allocate_command_buffers(&alloc_info)? };
         let fence_info = vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED);
-        let sem_info = vk::SemaphoreCreateInfo::default();
 
         for command_buffer in cmd_buffers {
             let fence = unsafe { device.create_fence(&fence_info, None)? };
-            let render_finished = match unsafe { device.create_semaphore(&sem_info, None) } {
-                Ok(sem) => sem,
-                Err(e) => {
-                    unsafe { device.destroy_fence(fence, None) };
-                    return Err(e.into());
-                }
-            };
             dr.frames.push(FrameSync {
                 command_buffer,
                 fence,
-                render_finished,
                 pending_free_textures: Vec::new()
             });
         }
@@ -413,8 +593,10 @@ fn create_swapchain_targets(
     let images = unsafe { device_state.swapchain_loader.get_swapchain_images(swapchain)? };
     let mut targets = SwapchainTargets {
         image_views: Vec::with_capacity(images.len()),
-        framebuffers: Vec::with_capacity(images.len())
+        framebuffers: Vec::with_capacity(images.len()),
+        render_finished: Vec::with_capacity(images.len())
     };
+    let sem_info = vk::SemaphoreCreateInfo::default();
 
     let build = (|| -> VkResult<()> {
         for image in images {
@@ -440,6 +622,9 @@ fn create_swapchain_targets(
                 .layers(1);
             let fb = unsafe { device_state.device.create_framebuffer(&fb_info, None)? };
             targets.framebuffers.push(fb);
+
+            let sem = unsafe { device_state.device.create_semaphore(&sem_info, None)? };
+            targets.render_finished.push(sem);
         }
         Ok(())
     })();
@@ -457,12 +642,11 @@ fn render_overlay_locked(
     swapchain: vk::SwapchainKHR,
     image_index: u32,
     unity_wait_sems: &[vk::Semaphore],
-    pixels_per_point: f32,
-    primitives: &[ClippedPrimitive],
-    textures_delta: TexturesDelta
-) -> VkResult<Option<vk::Semaphore>> {
+    frame: OverlayFrame<'_>
+) -> VkResult<Option<PresentOverlay>> {
     let Some(sc) = state.swapchains.get(&swapchain.as_raw()) else { return Ok(None) };
-    let (device_handle, format, extent) = (sc.device, sc.format, sc.extent);
+    let (device_handle, format, extent, pre_transform) =
+        (sc.device, sc.format, sc.extent, sc.pre_transform);
 
     let queue_family = state.queues.get(&queue.as_raw()).map(|q| q.family_index);
     let Some(device_state) = state.devices.get_mut(&device_handle.as_raw()) else {
@@ -511,11 +695,11 @@ fn render_overlay_locked(
             render_pass
         )?);
     }
-    let framebuffer = sc
+    let idx = image_index as usize;
+    let (framebuffer, render_finished) = sc
         .targets
         .as_ref()
-        .and_then(|t| t.framebuffers.get(image_index as usize))
-        .copied()
+        .and_then(|t| Some((*t.framebuffers.get(idx)?, *t.render_finished.get(idx)?)))
         .ok_or_else(|| format!("swapchain image_index {} out of range", image_index))?;
 
     let device = &device_state.device;
@@ -532,23 +716,27 @@ fn render_overlay_locked(
         }
     }
 
-    if !textures_delta.set.is_empty() {
+    if !frame.textures_delta.set.is_empty() {
         dr.renderer
-            .set_textures(queue, dr.command_pool, &textures_delta.set)?;
+            .set_textures(queue, dr.command_pool, &frame.textures_delta.set)?;
     }
 
-    if primitives.is_empty() {
-        if !textures_delta.free.is_empty() {
+    let has_mesh = extent == frame.extent
+        && pre_transform == frame.pre_transform
+        && frame.primitives.iter().any(|p| {
+            matches!(&p.primitive, Primitive::Mesh(m) if !m.vertices.is_empty() && !m.indices.is_empty())
+        });
+    if !has_mesh {
+        if !frame.textures_delta.free.is_empty() {
             let prev_slot = (dr.frame_index + IN_FLIGHT_FRAMES - 1) % IN_FLIGHT_FRAMES;
             dr.frames[prev_slot]
                 .pending_free_textures
-                .extend(textures_delta.free);
+                .extend(frame.textures_delta.free);
         }
         return Ok(None);
     }
 
     let cmd = dr.frames[slot].command_buffer;
-    let render_finished = dr.frames[slot].render_finished;
 
     unsafe {
         device.reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty())?;
@@ -566,38 +754,51 @@ fn render_overlay_locked(
         device.cmd_begin_render_pass(cmd, &rp_begin, vk::SubpassContents::INLINE);
     }
 
-    let draw_res = dr.renderer.cmd_draw(cmd, extent, pixels_per_point, primitives);
+    let draw_res = dr
+        .renderer
+        .cmd_draw(cmd, extent, frame.pixels_per_point, frame.primitives);
 
-    unsafe {
-        device.cmd_end_render_pass(cmd);
-        let end_res = device.end_command_buffer(cmd);
-        draw_res?;
-        end_res?;
-    }
-
-    let wait_stages = vec![vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT; unity_wait_sems.len()];
-    let submit_info = vk::SubmitInfo::default()
-        .wait_semaphores(unity_wait_sems)
-        .wait_dst_stage_mask(&wait_stages)
-        .command_buffers(slice::from_ref(&cmd))
-        .signal_semaphores(slice::from_ref(&render_finished));
-
-    unsafe { device.reset_fences(slice::from_ref(&fence))? };
-
-    if let Err(e) = unsafe { device.queue_submit(queue, slice::from_ref(&submit_info), fence) } {
-        let fence_info = vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED);
-        if let Ok(new_fence) = unsafe { device.create_fence(&fence_info, None) } {
-            unsafe { device.destroy_fence(fence, None) };
-            dr.frames[slot].fence = new_fence;
+    let submit_res = (|| -> VkResult<()> {
+        unsafe {
+            device.cmd_end_render_pass(cmd);
+            let end_res = device.end_command_buffer(cmd);
+            draw_res?;
+            end_res?;
         }
-        return Err(e.into());
+        let wait_stages = vec![vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT; unity_wait_sems.len()];
+        let submit_info = vk::SubmitInfo::default()
+            .wait_semaphores(unity_wait_sems)
+            .wait_dst_stage_mask(&wait_stages)
+            .command_buffers(slice::from_ref(&cmd))
+            .signal_semaphores(slice::from_ref(&render_finished));
+        unsafe { device.reset_fences(slice::from_ref(&fence))? };
+        unsafe { device.queue_submit(queue, slice::from_ref(&submit_info), fence) }.map_err(|e| {
+            let fence_info = vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED);
+            if let Ok(new_fence) = unsafe { device.create_fence(&fence_info, None) } {
+                unsafe { device.destroy_fence(fence, None) };
+                dr.frames[slot].fence = new_fence;
+            }
+            e.into()
+        })
+    })();
+
+    if let Err(e) = submit_res {
+        wait_renderer_fences(device, dr);
+        dr.frame_index = (dr.frame_index + 1) % IN_FLIGHT_FRAMES;
+        return Err(e);
     }
 
     dr.frames[slot]
         .pending_free_textures
-        .extend(textures_delta.free);
+        .extend(frame.textures_delta.free);
     dr.frame_index = (dr.frame_index + 1) % IN_FLIGHT_FRAMES;
-    Ok(Some(render_finished))
+    Ok(Some(PresentOverlay {
+        device: device_handle,
+        swapchain,
+        image_index,
+        slot,
+        render_finished
+    }))
 }
 
 unsafe extern "system" fn hk_vkCreateInstance(
@@ -605,8 +806,15 @@ unsafe extern "system" fn hk_vkCreateInstance(
     p_allocator: *const vk::AllocationCallbacks<'_>,
     p_instance: *mut vk::Instance
 ) -> vk::Result {
-    let res = orig_create_instance()(p_create_info, p_allocator, p_instance);
-    if res != vk::Result::SUCCESS || p_instance.is_null() {
+    let _guard = HookGuard::enter();
+    let Some(orig) = orig_create_instance() else {
+        return vk::Result::ERROR_INITIALIZATION_FAILED;
+    };
+    let res = orig(p_create_info, p_allocator, p_instance);
+    if res != vk::Result::SUCCESS
+        || p_instance.is_null()
+        || VULKAN_DISABLED.load(Ordering::Acquire)
+    {
         return res;
     }
 
@@ -621,6 +829,10 @@ unsafe extern "system" fn hk_vkDestroyInstance(
     instance: vk::Instance,
     p_allocator: *const vk::AllocationCallbacks<'_>
 ) {
+    if instance == vk::Instance::null() {
+        return;
+    }
+    let _guard = HookGuard::enter();
     let orig_fn = {
         let mut state = lock_state();
         state
@@ -632,7 +844,9 @@ unsafe extern "system" fn hk_vkDestroyInstance(
             .map(|inst| inst.fp_v1_0().destroy_instance)
     };
     let orig = orig_fn.or_else(|| {
-        orig_gipa()(instance, c"vkDestroyInstance".as_ptr()).map(|raw| mem::transmute_copy(&raw))
+        orig_gipa()
+            .and_then(|gipa| gipa(instance, c"vkDestroyInstance".as_ptr()))
+            .map(|raw| mem::transmute_copy(&raw))
     });
     if let Some(orig) = orig {
         orig(instance, p_allocator);
@@ -644,6 +858,7 @@ unsafe extern "system" fn hk_vkEnumeratePhysicalDevices(
     p_count: *mut u32,
     p_physical_devices: *mut vk::PhysicalDevice
 ) -> vk::Result {
+    let _guard = HookGuard::enter();
     let Some(orig) = resolve_instance_fn(instance, c"vkEnumeratePhysicalDevices", |inst| {
         inst.fp_v1_0().enumerate_physical_devices
     }) else {
@@ -651,7 +866,8 @@ unsafe extern "system" fn hk_vkEnumeratePhysicalDevices(
     };
 
     let res = orig(instance, p_count, p_physical_devices);
-    if matches!(res, vk::Result::SUCCESS | vk::Result::INCOMPLETE)
+    if !VULKAN_DISABLED.load(Ordering::Acquire)
+        && matches!(res, vk::Result::SUCCESS | vk::Result::INCOMPLETE)
         && !p_count.is_null()
         && !p_physical_devices.is_null()
     {
@@ -664,30 +880,35 @@ unsafe extern "system" fn hk_vkEnumeratePhysicalDevices(
     res
 }
 
-fn find_phys_instance(
-    state: &mut VulkanState,
-    physical_device: vk::PhysicalDevice
-) -> Option<ash::Instance> {
-    if let Some(inst) = state
-        .physical_devices
-        .get(&physical_device.as_raw())
-        .and_then(|h| state.instances.get(&h.as_raw()))
-    {
-        return Some(inst.clone());
-    }
+fn find_phys_instance(physical_device: vk::PhysicalDevice) -> Option<ash::Instance> {
+    let candidates: Vec<(u64, ash::Instance)> = {
+        let state = lock_state();
+        if let Some(inst) = state
+            .physical_devices
+            .get(&physical_device.as_raw())
+            .and_then(|h| state.instances.get(&h.as_raw()))
+        {
+            return Some(inst.clone());
+        }
+        state
+            .instances
+            .iter()
+            .map(|(&k, v)| (k, v.clone()))
+            .collect()
+    };
 
-    for (&inst_raw, inst) in &state.instances {
+    for (inst_raw, inst) in &candidates {
         let matched = unsafe { inst.enumerate_physical_devices() }
             .is_ok_and(|list| list.iter().any(|p| p.as_raw() == physical_device.as_raw()));
         if matched {
-            state
+            lock_state()
                 .physical_devices
-                .insert(physical_device.as_raw(), vk::Instance::from_raw(inst_raw));
+                .insert(physical_device.as_raw(), vk::Instance::from_raw(*inst_raw));
             return Some(inst.clone());
         }
     }
 
-    state.instances.values().next().cloned()
+    candidates.into_iter().next().map(|(_, inst)| inst)
 }
 
 fn collect_graphics_families(
@@ -723,29 +944,48 @@ fn collect_graphics_families(
     families
 }
 
+unsafe fn cache_device_procs(device: vk::Device) -> Option<vk::PFN_vkQueueSubmit2> {
+    let gdpa = orig_gdpa()?;
+    let store = |name: &CStr, slot: &AtomicUsize| {
+        if let Some(f) = gdpa(device, name.as_ptr()) {
+            slot.store(f as usize, Ordering::Release);
+        }
+    };
+    store(c"vkQueuePresentKHR", &ORIG_QUEUE_PRESENT_KHR);
+    store(c"vkQueueSubmit", &ORIG_QUEUE_SUBMIT);
+    store(c"vkQueueWaitIdle", &ORIG_QUEUE_WAIT_IDLE);
+    store(c"vkDeviceWaitIdle", &ORIG_DEVICE_WAIT_IDLE);
+
+    let submit2 = gdpa(device, c"vkQueueSubmit2".as_ptr())
+        .or_else(|| gdpa(device, c"vkQueueSubmit2KHR".as_ptr()))?;
+    ORIG_QUEUE_SUBMIT2.store(submit2 as usize, Ordering::Release);
+    Some(mem::transmute_copy(&submit2))
+}
+
 unsafe extern "system" fn hk_vkCreateDevice(
     physical_device: vk::PhysicalDevice,
     p_create_info: *const vk::DeviceCreateInfo<'_>,
     p_allocator: *const vk::AllocationCallbacks<'_>,
     p_device: *mut vk::Device
 ) -> vk::Result {
-    let Some(instance) = find_phys_instance(&mut lock_state(), physical_device) else {
+    let _guard = HookGuard::enter();
+    let Some(instance) = find_phys_instance(physical_device) else {
         error!("vkCreateDevice called without captured Vulkan instance");
         return vk::Result::ERROR_INITIALIZATION_FAILED;
     };
 
     let res = (instance.fp_v1_0().create_device)(physical_device, p_create_info, p_allocator, p_device);
-    if res != vk::Result::SUCCESS || p_device.is_null() {
+    if res != vk::Result::SUCCESS
+        || p_device.is_null()
+        || VULKAN_DISABLED.load(Ordering::Acquire)
+    {
         return res;
     }
 
     let device = *p_device;
     let ash_device = ash::Device::load(instance.fp_v1_0(), device);
     let swapchain_loader = ash::khr::swapchain::Device::new(&instance, &ash_device);
-    ORIG_QUEUE_PRESENT_KHR.store(
-        swapchain_loader.fp().queue_present_khr as usize,
-        Ordering::Release
-    );
+    let orig_submit2 = cache_device_procs(device);
 
     let queue_props = instance.get_physical_device_queue_family_properties(physical_device);
     let graphics_families = collect_graphics_families(&queue_props, p_create_info);
@@ -758,6 +998,8 @@ unsafe extern "system" fn hk_vkCreateDevice(
             physical_device,
             device: ash_device,
             swapchain_loader,
+            orig_submit2,
+            sync_lock: Arc::new(Mutex::new(())),
             graphics_queue_family,
             graphics_families,
             renderer: None
@@ -775,35 +1017,51 @@ unsafe extern "system" fn hk_vkDestroyDevice(
     device: vk::Device,
     p_allocator: *const vk::AllocationCallbacks<'_>
 ) {
-    let orig_fn = {
+    if device == vk::Device::null() {
+        return;
+    }
+    let guard = HookGuard::enter();
+    let sync_lock = device_sync_lock(device);
+    let _sync_guard = acquire_sync(guard.0, &sync_lock);
+
+    let (dev_state, swapchain_targets) = {
         let mut state = lock_state();
         state
             .queues
             .retain(|_, q| q.device.as_raw() != device.as_raw());
-        state.devices.remove(&device.as_raw()).map(|mut dev_state| {
-            if let Err(e) = dev_state.device.device_wait_idle() {
-                warn!("device_wait_idle failed during Vulkan teardown: {:?}", e);
+        let dev_state = state.devices.remove(&device.as_raw());
+        let swapchain_keys: Vec<u64> = state
+            .swapchains
+            .iter()
+            .filter(|(_, sc)| sc.device.as_raw() == device.as_raw())
+            .map(|(&k, _)| k)
+            .collect();
+        let mut targets = Vec::new();
+        for key in swapchain_keys {
+            if let Some(t) = state.swapchains.remove(&key).and_then(|sc| sc.targets) {
+                targets.push(t);
             }
-            let swapchain_keys: Vec<u64> = state
-                .swapchains
-                .iter()
-                .filter(|(_, sc)| sc.device.as_raw() == device.as_raw())
-                .map(|(&k, _)| k)
-                .collect();
-            for key in swapchain_keys {
-                if let Some(targets) = state.swapchains.remove(&key).and_then(|sc| sc.targets) {
-                    destroy_swapchain_targets(&dev_state.device, targets);
-                }
-            }
-            if let Some(dr) = dev_state.renderer.take() {
-                destroy_device_renderer(&dev_state.device, dr);
-            }
-            dev_state.device.fp_v1_0().destroy_device
-        })
+        }
+        (dev_state, targets)
     };
 
+    let orig_fn = dev_state.map(|mut dev_state| {
+        if let Err(e) = dev_state.device.device_wait_idle() {
+            warn!("device_wait_idle failed during Vulkan teardown: {:?}", e);
+        }
+        for targets in swapchain_targets {
+            destroy_swapchain_targets(&dev_state.device, targets);
+        }
+        if let Some(dr) = dev_state.renderer.take() {
+            destroy_device_renderer(&dev_state.device, dr);
+        }
+        dev_state.device.fp_v1_0().destroy_device
+    });
+
     let orig = orig_fn.or_else(|| {
-        orig_gdpa()(device, c"vkDestroyDevice".as_ptr()).map(|raw| mem::transmute_copy(&raw))
+        orig_gdpa()
+            .and_then(|gdpa| gdpa(device, c"vkDestroyDevice".as_ptr()))
+            .map(|raw| mem::transmute_copy(&raw))
     });
     if let Some(orig) = orig {
         orig(device, p_allocator);
@@ -816,6 +1074,7 @@ unsafe extern "system" fn hk_vkGetDeviceQueue(
     queue_index: u32,
     p_queue: *mut vk::Queue
 ) {
+    let _guard = HookGuard::enter();
     let Some(orig) = resolve_device_fn(device, c"vkGetDeviceQueue", |d| {
         d.device.fp_v1_0().get_device_queue
     }) else {
@@ -823,7 +1082,7 @@ unsafe extern "system" fn hk_vkGetDeviceQueue(
     };
 
     orig(device, queue_family_index, queue_index, p_queue);
-    if !p_queue.is_null() {
+    if !VULKAN_DISABLED.load(Ordering::Acquire) && !p_queue.is_null() {
         lock_state().queues.insert(
             (*p_queue).as_raw(),
             QueueState {
@@ -839,6 +1098,7 @@ unsafe extern "system" fn hk_vkGetDeviceQueue2(
     p_queue_info: *const vk::DeviceQueueInfo2<'_>,
     p_queue: *mut vk::Queue
 ) {
+    let _guard = HookGuard::enter();
     let Some(orig) = resolve_device_fn(device, c"vkGetDeviceQueue2", |d| {
         d.device.fp_v1_1().get_device_queue2
     }) else {
@@ -846,7 +1106,7 @@ unsafe extern "system" fn hk_vkGetDeviceQueue2(
     };
 
     orig(device, p_queue_info, p_queue);
-    if !p_queue.is_null() && !p_queue_info.is_null() {
+    if !VULKAN_DISABLED.load(Ordering::Acquire) && !p_queue.is_null() && !p_queue_info.is_null() {
         lock_state().queues.insert(
             (*p_queue).as_raw(),
             QueueState {
@@ -863,37 +1123,69 @@ unsafe extern "system" fn hk_vkCreateSwapchainKHR(
     p_allocator: *const vk::AllocationCallbacks<'_>,
     p_swapchain: *mut vk::SwapchainKHR
 ) -> vk::Result {
+    let guard = HookGuard::enter();
     let Some(orig) = resolve_device_fn(device, c"vkCreateSwapchainKHR", |d| {
         d.swapchain_loader.fp().create_swapchain_khr
     }) else {
         return vk::Result::ERROR_INITIALIZATION_FAILED;
     };
 
-    if p_create_info.is_null() {
+    if VULKAN_DISABLED.load(Ordering::Acquire)
+        || device == vk::Device::null()
+        || p_create_info.is_null()
+        || p_swapchain.is_null()
+    {
         return orig(device, p_create_info, p_allocator, p_swapchain);
     }
 
+    let sync_lock = device_sync_lock(device);
+    let _sync_guard = acquire_sync(guard.0, &sync_lock);
+
     let mut create_info = *p_create_info;
     create_info.image_usage |= vk::ImageUsageFlags::COLOR_ATTACHMENT;
+    let old_swapchain = create_info.old_swapchain;
+
+    let pre_cleanup = {
+        let mut state = lock_state();
+        let old_targets = if old_swapchain != vk::SwapchainKHR::null() {
+            state
+                .swapchains
+                .get_mut(&old_swapchain.as_raw())
+                .and_then(|sc| sc.targets.take())
+        } else {
+            None
+        };
+        take_swapchain_cleanup(&state.devices, device, old_targets)
+    };
+    run_swapchain_cleanup(pre_cleanup);
+
     let res = orig(device, &create_info, p_allocator, p_swapchain);
-    if res != vk::Result::SUCCESS || p_swapchain.is_null() {
+    if res != vk::Result::SUCCESS {
         return res;
     }
 
     let swapchain = *p_swapchain;
-    let mut state = lock_state();
-    if let Some(old_sc) = state.swapchains.insert(
-        swapchain.as_raw(),
-        SwapchainState {
-            device,
-            format: create_info.image_format,
-            extent: create_info.image_extent,
-            pre_transform: create_info.pre_transform,
-            targets: None
+    let post_cleanup = {
+        let mut state = lock_state();
+        if old_swapchain != vk::SwapchainKHR::null() && old_swapchain != swapchain {
+            state.swapchains.remove(&old_swapchain.as_raw());
         }
-    ) {
-        destroy_swapchain_state(&state.devices, old_sc);
-    }
+        let replaced_targets = state
+            .swapchains
+            .insert(
+                swapchain.as_raw(),
+                SwapchainState {
+                    device,
+                    format: create_info.image_format,
+                    extent: create_info.image_extent,
+                    pre_transform: create_info.pre_transform,
+                    targets: None
+                }
+            )
+            .and_then(|old_sc| old_sc.targets);
+        replaced_targets.and_then(|t| take_swapchain_cleanup(&state.devices, device, Some(t)))
+    };
+    run_swapchain_cleanup(post_cleanup);
     info!(
         "Captured Vulkan swapchain {:x} ({}x{}, format={}, transform={:#x})",
         swapchain.as_raw(),
@@ -910,22 +1202,53 @@ unsafe extern "system" fn hk_vkDestroySwapchainKHR(
     swapchain: vk::SwapchainKHR,
     p_allocator: *const vk::AllocationCallbacks<'_>
 ) {
-    let orig_fn = {
+    if device == vk::Device::null() {
+        return;
+    }
+    let guard = HookGuard::enter();
+    let sync_lock = device_sync_lock(device);
+    let _sync_guard = acquire_sync(guard.0, &sync_lock);
+
+    let (cleanup, orig_fn) = {
         let mut state = lock_state();
-        if let Some(sc) = state.swapchains.remove(&swapchain.as_raw()) {
-            destroy_swapchain_state(&state.devices, sc);
-        }
-        state
+        let cleanup = if swapchain != vk::SwapchainKHR::null() {
+            let targets = state
+                .swapchains
+                .remove(&swapchain.as_raw())
+                .and_then(|sc| sc.targets);
+            take_swapchain_cleanup(&state.devices, device, targets)
+        } else {
+            None
+        };
+        let orig_fn = state
             .devices
             .get(&device.as_raw())
-            .map(|d| d.swapchain_loader.fp().destroy_swapchain_khr)
+            .map(|d| d.swapchain_loader.fp().destroy_swapchain_khr);
+        (cleanup, orig_fn)
     };
+    run_swapchain_cleanup(cleanup);
     let orig = orig_fn.or_else(|| {
-        orig_gdpa()(device, c"vkDestroySwapchainKHR".as_ptr()).map(|raw| mem::transmute_copy(&raw))
+        orig_gdpa()
+            .and_then(|gdpa| gdpa(device, c"vkDestroySwapchainKHR".as_ptr()))
+            .map(|raw| mem::transmute_copy(&raw))
     });
     if let Some(orig) = orig {
         orig(device, swapchain, p_allocator);
     }
+}
+
+fn can_render_overlay(state: &VulkanState, queue: vk::Queue, swapchain: vk::SwapchainKHR) -> bool {
+    let Some(sc) = state.swapchains.get(&swapchain.as_raw()) else { return false };
+    let Some(dev) = state.devices.get(&sc.device.as_raw()) else { return false };
+    let qfam = state
+        .queues
+        .get(&queue.as_raw())
+        .map(|q| q.family_index)
+        .unwrap_or(dev.graphics_queue_family);
+    if !dev.graphics_families.contains(&qfam) {
+        return false;
+    }
+    dev.renderer.as_ref().is_none_or(|dr| dr.queue_family == qfam)
 }
 
 fn resolve_orig_present(
@@ -950,20 +1273,24 @@ unsafe extern "system" fn hk_vkQueuePresentKHR(
     queue: vk::Queue,
     p_present_info: *const vk::PresentInfoKHR<'_>
 ) -> vk::Result {
+    let guard = HookGuard::enter();
     let first_swapchain = p_present_info
         .as_ref()
         .filter(|info| info.swapchain_count > 0 && !info.p_swapchains.is_null())
-        .map(|info| *info.p_swapchains);
+        .map(|info| *info.p_swapchains)
+        .filter(|&sc| sc != vk::SwapchainKHR::null());
 
     let (orig_present, swapchain_meta) = {
         let state = lock_state();
         let orig = resolve_orig_present(&state, queue, first_swapchain);
-        let meta = first_swapchain.and_then(|sc| {
-            state
-                .swapchains
-                .get(&sc.as_raw())
-                .map(|s| (sc, s.extent, s.pre_transform))
-        });
+        let meta = first_swapchain
+            .filter(|&sc| can_render_overlay(&state, queue, sc))
+            .and_then(|sc| {
+                state
+                    .swapchains
+                    .get(&sc.as_raw())
+                    .map(|s| (sc, s.extent, s.pre_transform))
+            });
         (orig, meta)
     };
 
@@ -971,38 +1298,52 @@ unsafe extern "system" fn hk_vkQueuePresentKHR(
         return vk::Result::ERROR_DEVICE_LOST;
     };
 
-    if !VULKAN_GUI_READY.load(Ordering::Acquire)
+    let passthrough = || -> vk::Result {
+        let sync_lock = (!VULKAN_DISABLED.load(Ordering::Acquire))
+            .then(|| present_sync_lock(queue, first_swapchain))
+            .flatten();
+        let _sync_guard = acquire_sync(guard.0, &sync_lock);
+        orig_present(queue, p_present_info)
+    };
+
+    if VULKAN_DISABLED.load(Ordering::Acquire)
+        || !VULKAN_GUI_READY.load(Ordering::Acquire)
+        || queue == vk::Queue::null()
         || p_present_info.is_null()
+        || (*p_present_info).swapchain_count != 1
         || (*p_present_info).p_image_indices.is_null()
     {
-        return orig_present(queue, p_present_info);
+        return passthrough();
     }
 
     let Some((swapchain, extent, pre_transform)) = swapchain_meta else {
-        return orig_present(queue, p_present_info);
+        return passthrough();
     };
 
     if extent.width == 0 || extent.height == 0 {
-        return orig_present(queue, p_present_info);
+        return passthrough();
     }
 
     let (logical_w, logical_h) = logical_screen_size(extent, pre_transform);
-    let (pixels_per_point, mut clipped_primitives, textures_delta) = {
-        let mut gui = Gui::instance_or_init("android.menu_open_key")
+    let gui_frame = {
+        let mut gui = gui_instance_safe()
             .lock()
             .unwrap_or_else(|e| {
                 warn!("Gui mutex poisoned, recovering");
                 e.into_inner()
             });
         if gui.is_empty() || gui.start_time.elapsed().as_secs_f32() < 1.0 {
-            return orig_present(queue, p_present_info);
+            None
+        } else {
+            gui.set_screen_size(logical_w, logical_h);
+            let output = gui.run();
+            let ppp = output.pixels_per_point;
+            let primitives = gui.context.tessellate(output.shapes, ppp);
+            Some((ppp, primitives, output.textures_delta))
         }
-
-        gui.set_screen_size(logical_w, logical_h);
-        let output = gui.run();
-        let ppp = output.pixels_per_point;
-        let primitives = gui.context.tessellate(output.shapes, ppp);
-        (ppp, primitives, output.textures_delta)
+    };
+    let Some((pixels_per_point, mut clipped_primitives, textures_delta)) = gui_frame else {
+        return passthrough();
     };
 
     transform_primitives(
@@ -1012,6 +1353,9 @@ unsafe extern "system" fn hk_vkQueuePresentKHR(
         pixels_per_point,
         pre_transform
     );
+
+    let sync_lock = present_sync_lock(queue, first_swapchain);
+    let _sync_guard = acquire_sync(guard.0, &sync_lock);
 
     let present_info = &*p_present_info;
     let image_index = *present_info.p_image_indices;
@@ -1032,17 +1376,25 @@ unsafe extern "system" fn hk_vkQueuePresentKHR(
         swapchain,
         image_index,
         unity_wait_sems,
-        pixels_per_point,
-        &clipped_primitives,
-        textures_delta
+        OverlayFrame {
+            extent,
+            pre_transform,
+            pixels_per_point,
+            primitives: &clipped_primitives,
+            textures_delta
+        }
     );
 
     match render_res {
-        Ok(Some(render_finished)) => {
+        Ok(Some(overlay)) => {
             let mut modified_present = *present_info;
             modified_present.wait_semaphore_count = 1;
-            modified_present.p_wait_semaphores = &render_finished;
-            orig_present(queue, &modified_present)
+            modified_present.p_wait_semaphores = &overlay.render_finished;
+            let present_res = orig_present(queue, &modified_present);
+            if !matches!(present_res, vk::Result::SUCCESS | vk::Result::SUBOPTIMAL_KHR) {
+                reset_failed_present(overlay);
+            }
+            present_res
         }
         Ok(None) => orig_present(queue, p_present_info),
         Err(e) => {
@@ -1052,12 +1404,102 @@ unsafe extern "system" fn hk_vkQueuePresentKHR(
     }
 }
 
+unsafe fn with_queue_sync<T: Copy>(
+    queue: vk::Queue,
+    fallback: &AtomicUsize,
+    from_dev: impl FnOnce(&DeviceState) -> Option<T>,
+    call: impl FnOnce(T) -> vk::Result
+) -> vk::Result {
+    let guard = HookGuard::enter();
+    let (orig, sync_lock) = {
+        let state = lock_state();
+        let dev = state
+            .queues
+            .get(&queue.as_raw())
+            .and_then(|q| state.devices.get(&q.device.as_raw()))
+            .or_else(|| (state.devices.len() == 1).then(|| state.devices.values().next()).flatten());
+        let orig = dev.and_then(from_dev).or_else(|| load_atomic_fn(fallback));
+        (orig, dev.map(|d| Arc::clone(&d.sync_lock)))
+    };
+    let Some(orig) = orig else {
+        return vk::Result::ERROR_DEVICE_LOST;
+    };
+    if VULKAN_DISABLED.load(Ordering::Acquire) {
+        return call(orig);
+    }
+    let _sync_guard = acquire_sync(guard.0, &sync_lock);
+    call(orig)
+}
+
+unsafe extern "system" fn hk_vkQueueSubmit(
+    queue: vk::Queue,
+    submit_count: u32,
+    p_submits: *const vk::SubmitInfo<'_>,
+    fence: vk::Fence
+) -> vk::Result {
+    with_queue_sync(
+        queue,
+        &ORIG_QUEUE_SUBMIT,
+        |d| Some(d.device.fp_v1_0().queue_submit),
+        |orig| orig(queue, submit_count, p_submits, fence)
+    )
+}
+
+unsafe extern "system" fn hk_vkQueueSubmit2(
+    queue: vk::Queue,
+    submit_count: u32,
+    p_submits: *const vk::SubmitInfo2<'_>,
+    fence: vk::Fence
+) -> vk::Result {
+    with_queue_sync(
+        queue,
+        &ORIG_QUEUE_SUBMIT2,
+        |d| d.orig_submit2,
+        |orig| orig(queue, submit_count, p_submits, fence)
+    )
+}
+
+unsafe extern "system" fn hk_vkQueueWaitIdle(queue: vk::Queue) -> vk::Result {
+    with_queue_sync(
+        queue,
+        &ORIG_QUEUE_WAIT_IDLE,
+        |d| Some(d.device.fp_v1_0().queue_wait_idle),
+        |orig| orig(queue)
+    )
+}
+
+unsafe extern "system" fn hk_vkDeviceWaitIdle(device: vk::Device) -> vk::Result {
+    let guard = HookGuard::enter();
+    let (orig, sync_lock) = {
+        let state = lock_state();
+        let dev = state.devices.get(&device.as_raw());
+        let orig = dev
+            .map(|d| d.device.fp_v1_0().device_wait_idle)
+            .or_else(|| load_atomic_fn(&ORIG_DEVICE_WAIT_IDLE));
+        (orig, dev.map(|d| Arc::clone(&d.sync_lock)))
+    };
+    let Some(orig) = orig else {
+        return vk::Result::ERROR_DEVICE_LOST;
+    };
+    if VULKAN_DISABLED.load(Ordering::Acquire) {
+        return orig(device);
+    }
+    let _sync_guard = acquire_sync(guard.0, &sync_lock);
+    orig(device)
+}
+
 unsafe fn lookup_device_hook(name: &str) -> vk::PFN_vkVoidFunction {
     match name {
         "vkGetDeviceProcAddr" => vk_fn!(hk_vkGetDeviceProcAddr as vk::PFN_vkGetDeviceProcAddr),
         "vkDestroyDevice" => vk_fn!(hk_vkDestroyDevice as vk::PFN_vkDestroyDevice),
+        "vkDeviceWaitIdle" => vk_fn!(hk_vkDeviceWaitIdle as vk::PFN_vkDeviceWaitIdle),
         "vkGetDeviceQueue" => vk_fn!(hk_vkGetDeviceQueue as vk::PFN_vkGetDeviceQueue),
         "vkGetDeviceQueue2" => vk_fn!(hk_vkGetDeviceQueue2 as vk::PFN_vkGetDeviceQueue2),
+        "vkQueueSubmit" => vk_fn!(hk_vkQueueSubmit as vk::PFN_vkQueueSubmit),
+        "vkQueueSubmit2" | "vkQueueSubmit2KHR" => {
+            vk_fn!(hk_vkQueueSubmit2 as vk::PFN_vkQueueSubmit2)
+        }
+        "vkQueueWaitIdle" => vk_fn!(hk_vkQueueWaitIdle as vk::PFN_vkQueueWaitIdle),
         "vkCreateSwapchainKHR" => vk_fn!(hk_vkCreateSwapchainKHR as vk::PFN_vkCreateSwapchainKHR),
         "vkDestroySwapchainKHR" => vk_fn!(hk_vkDestroySwapchainKHR as vk::PFN_vkDestroySwapchainKHR),
         "vkQueuePresentKHR" => vk_fn!(hk_vkQueuePresentKHR as vk::PFN_vkQueuePresentKHR),
@@ -1069,11 +1511,17 @@ unsafe extern "system" fn hk_vkGetDeviceProcAddr(
     device: vk::Device,
     p_name: *const c_char
 ) -> vk::PFN_vkVoidFunction {
-    let real = orig_gdpa()(device, p_name);
-    if real.is_none() || p_name.is_null() {
-        return real;
+    let Some(gdpa) = orig_gdpa() else { return None };
+    if IN_VK_HOOK.with(Cell::get)
+        || VULKAN_DISABLED.load(Ordering::Acquire)
+        || device == vk::Device::null()
+        || p_name.is_null()
+    {
+        return gdpa(device, p_name);
     }
-    if !lock_state().devices.contains_key(&device.as_raw()) {
+    let _guard = HookGuard::enter();
+    let real = gdpa(device, p_name);
+    if real.is_none() || !lock_state().devices.contains_key(&device.as_raw()) {
         return real;
     }
     let Ok(name) = CStr::from_ptr(p_name).to_str() else {
@@ -1086,8 +1534,13 @@ unsafe extern "system" fn hk_vkGetInstanceProcAddr(
     instance: vk::Instance,
     p_name: *const c_char
 ) -> vk::PFN_vkVoidFunction {
-    let real = orig_gipa()(instance, p_name);
-    if real.is_none() || p_name.is_null() {
+    let Some(gipa) = orig_gipa() else { return None };
+    if IN_VK_HOOK.with(Cell::get) || VULKAN_DISABLED.load(Ordering::Acquire) || p_name.is_null() {
+        return gipa(instance, p_name);
+    }
+    let _guard = HookGuard::enter();
+    let real = gipa(instance, p_name);
+    if real.is_none() {
         return real;
     }
     let Ok(name) = CStr::from_ptr(p_name).to_str() else {
@@ -1104,7 +1557,7 @@ unsafe extern "system" fn hk_vkGetInstanceProcAddr(
         return vk_fn!(hk_vkCreateInstance as vk::PFN_vkCreateInstance);
     }
 
-    if instance != vk::Instance::null() && !lock_state().instances.contains_key(&instance.as_raw()) {
+    if instance == vk::Instance::null() || !lock_state().instances.contains_key(&instance.as_raw()) {
         return real;
     }
 
@@ -1118,6 +1571,70 @@ unsafe extern "system" fn hk_vkGetInstanceProcAddr(
     }
 }
 
+unsafe fn read_u32(addr: usize) -> u32 {
+    *(addr as *const u32)
+}
+
+fn arm64_branch_target(pc: usize, insn: u32, op: u32) -> Option<usize> {
+    if (insn & ARM64_B_MASK) != op {
+        return None;
+    }
+    let imm26 = ((insn & ARM64_B_IMM26) << 6) as i32 >> 6;
+    Some(pc.wrapping_add_signed((imm26 as isize) << 2))
+}
+
+fn is_arm64_pad(insn: u32) -> bool {
+    (insn & ARM64_BTI_MASK) == ARM64_BTI_OP || insn == ARM64_NOP
+}
+
+fn unwrap_thunk_step(addr: usize) -> Option<usize> {
+    let mut pc = addr;
+    for _ in 0..THUNK_MAX_PADS {
+        if is_arm64_pad(unsafe { read_u32(pc) }) {
+            pc = pc.wrapping_add(4);
+        } else {
+            break;
+        }
+    }
+
+    let insn0 = unsafe { read_u32(pc) };
+    if let Some(target) = arm64_branch_target(pc, insn0, ARM64_B_OP) {
+        return Some(target);
+    }
+
+    if matches!(insn0, ARM64_PACIASP | ARM64_PACIBSP) {
+        pc = pc.wrapping_add(4);
+    }
+    if unsafe { read_u32(pc) } != ARM64_STP_FP_LR
+        || unsafe { read_u32(pc.wrapping_add(4)) } != ARM64_MOV_FP_SP
+        || unsafe { read_u32(pc.wrapping_add(12)) } != ARM64_LDP_FP_LR
+    {
+        return None;
+    }
+    let ep0 = unsafe { read_u32(pc.wrapping_add(16)) };
+    let valid_epilogue = matches!(ep0, ARM64_RET | ARM64_RETAA | ARM64_RETAB)
+        || (matches!(ep0, ARM64_AUTIASP | ARM64_AUTIBSP)
+            && unsafe { read_u32(pc.wrapping_add(20)) } == ARM64_RET);
+    if !valid_epilogue {
+        return None;
+    }
+    arm64_branch_target(pc.wrapping_add(8), unsafe { read_u32(pc.wrapping_add(8)) }, ARM64_BL_OP)
+}
+
+fn unwrap_branch_thunk(addr: usize) -> usize {
+    let mut cur = addr;
+    for _ in 0..THUNK_MAX_HOPS {
+        let Some(next) = unwrap_thunk_step(cur) else {
+            break;
+        };
+        if next == cur {
+            break;
+        }
+        cur = next;
+    }
+    cur
+}
+
 fn init_internal() -> Result<(), Error> {
     let vk_handle = unsafe { libc::dlopen(c"libvulkan.so".as_ptr(), libc::RTLD_LAZY) };
     if vk_handle.is_null() {
@@ -1127,17 +1644,26 @@ fn init_internal() -> Result<(), Error> {
 
     let gipa_sym = unsafe { libc::dlsym(vk_handle, c"vkGetInstanceProcAddr".as_ptr()) };
     let gdpa_sym = unsafe { libc::dlsym(vk_handle, c"vkGetDeviceProcAddr".as_ptr()) };
-    if gipa_sym.is_null() || gdpa_sym.is_null() {
+    if gipa_sym.is_null() || gdpa_sym.is_null() || gipa_sym == gdpa_sym {
         warn!("Failed to resolve Vulkan proc lookup symbols");
+        disable();
+        return Ok(());
+    }
+
+    let gipa_target = unwrap_branch_thunk(gipa_sym as usize);
+    let gdpa_target = unwrap_branch_thunk(gdpa_sym as usize);
+    if gipa_target == gdpa_target {
+        warn!("Vulkan proc lookup targets alias, skipping Vulkan hooks");
+        disable();
         return Ok(());
     }
 
     info!("Hooking Vulkan proc lookups");
     let interceptor = &Hachimi::instance().interceptor;
-    let orig_gipa_ptr = interceptor.hook(gipa_sym as usize, hk_vkGetInstanceProcAddr as usize)?;
+    let orig_gipa_ptr = interceptor.hook(gipa_target, hk_vkGetInstanceProcAddr as usize)?;
     ORIG_GIPA.store(orig_gipa_ptr, Ordering::Release);
 
-    let orig_gdpa_ptr = interceptor.hook(gdpa_sym as usize, hk_vkGetDeviceProcAddr as usize)?;
+    let orig_gdpa_ptr = interceptor.hook(gdpa_target, hk_vkGetDeviceProcAddr as usize)?;
     ORIG_GDPA.store(orig_gdpa_ptr, Ordering::Release);
 
     Ok(())
@@ -1151,4 +1677,9 @@ pub fn init() {
 
 pub fn set_gui_ready() {
     VULKAN_GUI_READY.store(true, Ordering::Release);
+}
+
+pub fn disable() {
+    VULKAN_GUI_READY.store(false, Ordering::Release);
+    VULKAN_DISABLED.store(true, Ordering::Release);
 }
