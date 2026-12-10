@@ -7642,12 +7642,11 @@ impl Window for ConfigEditor {
                         let _ = unsafe { SetWindowTextW(hwnd, &HSTRING::from(t.as_str())) };
                     } else {
                         let hachimi = Hachimi::instance();
-                        let default_title = if hachimi.game.region == Region::Japan && hachimi.game.is_steam_release {
-                            HSTRING::from("UmamusumePrettyDerby_Jpn")
-                        } else if hachimi.game.region == Region::Taiwan {
-                            HSTRING::from("賽馬娘Pretty Derby")
-                        } else {
-                            HSTRING::from("umamusume")
+                        let default_title = match hachimi.game.region {
+                            Region::Global => HSTRING::from("Umamusume"),
+                            Region::Taiwan => HSTRING::from("賽馬娘Pretty Derby"),
+                            Region::Japan if hachimi.game.is_steam_release => HSTRING::from("UmamusumePrettyDerby_Jpn"),
+                            _ => HSTRING::from("umamusume")
                         };
                         let _ = unsafe { SetWindowTextW(hwnd, &default_title) };
                     }
