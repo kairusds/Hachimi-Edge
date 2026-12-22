@@ -16,6 +16,7 @@ use egui_scale::EguiScale;
 use fnv::FnvHashSet;
 use once_cell::sync::{Lazy, OnceCell};
 use rust_i18n::t;
+use serde_json::Value;
 use size::{Base, Size, Style};
 use chrono::{Utc, Datelike};
 
@@ -5587,9 +5588,56 @@ fn scan_hachifonts(dir: &Path) -> HachifontScan {
     HachifontScan { signature, fonts: Arc::new(fonts) }
 }
 
+fn merge_json_diff(draft: &mut Value, old_base: &Value, new_base: Value) {
+    if old_base == &new_base {
+        return;
+    }
+    match (draft, old_base, new_base) {
+        (Value::Object(draft_map), Value::Object(old_map), Value::Object(new_map)) => {
+            for key in old_map.keys() {
+                if !new_map.contains_key(key) {
+                    draft_map.remove(key);
+                }
+            }
+            for (key, new_val) in new_map {
+                match old_map.get(&key) {
+                    Some(old_val) if old_val == &new_val => {}
+                    Some(old_val) => match draft_map.get_mut(&key) {
+                        Some(draft_val) => merge_json_diff(draft_val, old_val, new_val),
+                        None => {
+                            draft_map.insert(key, new_val);
+                        }
+                    },
+                    None => {
+                        draft_map.insert(key, new_val);
+                    }
+                }
+            }
+        }
+        (draft_slot, _, new_val) => {
+            *draft_slot = new_val;
+        }
+    }
+}
+
+fn merge_config_diff(
+    draft: &mut hachimi::Config,
+    old_base: &hachimi::Config,
+    new_base: &hachimi::Config,
+) {
+    let Ok(mut draft_val) = serde_json::to_value(&*draft) else { return };
+    let Ok(old_val) = serde_json::to_value(old_base) else { return };
+    let Ok(new_val) = serde_json::to_value(new_base) else { return };
+    merge_json_diff(&mut draft_val, &old_val, new_val);
+    if let Ok(merged) = serde_json::from_value(draft_val) {
+        *draft = merged;
+    }
+}
+
 struct ConfigEditor {
-    last_ptr_config: usize,
+    base_config: Arc<hachimi::Config>,
     config: hachimi::Config,
+    pending_keybinds: Arc<Mutex<Vec<(fn(&mut hachimi::Config, RawKeybind), RawKeybind)>>>,
     id: egui::Id,
     current_tab: ConfigEditorTab,
     search_term: String,
@@ -5704,7 +5752,7 @@ fn should_show_option(search: &str, label: &str) -> bool {
 
 impl ConfigEditor {
     pub fn new() -> ConfigEditor {
-        let handle = Hachimi::instance().config.load();
+        let base_config = Hachimi::instance().config.load_full();
         let mut champions_resources = Arc::new(Vec::new());
         let mut champions_live_max_year = Utc::now().year();
         let mut font_color_options = Arc::new(Vec::new());
@@ -5743,8 +5791,9 @@ impl ConfigEditor {
         };
 
         ConfigEditor {
-            last_ptr_config: Arc::as_ptr(&handle) as usize,
+            base_config,
             config: (**Hachimi::instance().config.load()).clone(),
+            pending_keybinds: Arc::new(Mutex::new(Vec::new())),
             id: random_id(),
             current_tab: ConfigEditorTab::General,
             search_term: String::new(),
@@ -5771,6 +5820,36 @@ impl ConfigEditor {
         let current_language = self.config.language;
         self.config = hachimi::Config::default();
         self.config.language = current_language;
+    }
+
+    fn open_keybind_window(&self, setter: fn(&mut hachimi::Config, RawKeybind)) {
+        let pending = Arc::clone(&self.pending_keybinds);
+        thread::spawn(move || {
+            let Some(gui_mutex) = Gui::instance() else { return };
+            let mut gui = match gui_mutex.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => {
+                    warn!("[gui] Gui mutex poisoned, recovering");
+                    poisoned.into_inner()
+                }
+            };
+            gui.show_window(Box::new(SetKeybindWindow::new(move |result| {
+                let Some(raw) = result else { return };
+
+                let hachimi = Hachimi::instance();
+                let mut new_config = hachimi.config.load().as_ref().clone();
+                setter(&mut new_config, raw);
+                save_and_reload_config(new_config);
+
+                match pending.lock() {
+                    Ok(mut binds) => binds.push((setter, raw)),
+                    Err(poisoned) => {
+                        warn!("[gui] ConfigEditor pending_keybinds mutex poisoned, recovering");
+                        poisoned.into_inner().push((setter, raw));
+                    }
+                }
+            })));
+        });
     }
 
     fn option_slider<Num: egui::emath::Numeric>(ui: &mut egui::Ui, label: &str, value: &mut Option<Num>, range: RangeInclusive<Num>) {
@@ -6004,22 +6083,11 @@ impl ConfigEditor {
                 ui.label(t!("config_editor.menu_open_key"));
                 ui.horizontal(|ui| {
                     if ui.button(t!("bind_key")).clicked() {
-                        std::thread::spawn(|| {
-                            let Some(gui_mutex) = Gui::instance() else { return };
-                            let mut gui = gui_mutex.lock().unwrap();
-                            gui.show_window(Box::new(SetKeybindWindow::new(|result| {
-                                let Some(raw) = result else { return };
-
-                                let hachimi = Hachimi::instance();
-                                let mut new_config = hachimi.config.load().as_ref().clone();
-
-                                #[cfg(target_os = "windows")]
-                                { new_config.windows.menu_open_key = raw; }
-                                #[cfg(target_os = "android")]
-                                { new_config.android.menu_open_key = raw; }
-
-                                save_and_reload_config(new_config);
-                            })));
+                        self.open_keybind_window(|config, raw| {
+                            #[cfg(target_os = "windows")]
+                            { config.windows.menu_open_key = raw; }
+                            #[cfg(target_os = "android")]
+                            { config.android.menu_open_key = raw; }
                         });
                     }
 
@@ -6645,22 +6713,11 @@ impl ConfigEditor {
                 ui.label(t!("config_editor.hide_ingame_ui_hotkey_bind"));
                 ui.horizontal(|ui| {
                     if ui.button(t!("bind_key")).clicked() {
-                        std::thread::spawn(|| {
-                            let Some(gui_mutex) = Gui::instance() else { return };
-                            let mut gui = gui_mutex.lock().unwrap();
-                            gui.show_window(Box::new(SetKeybindWindow::new(|result| {
-                                let Some(raw) = result else { return };
-
-                                let hachimi = Hachimi::instance();
-                                let mut new_config = hachimi.config.load().as_ref().clone();
-
-                                #[cfg(target_os = "windows")]
-                                { new_config.windows.hide_ingame_ui_hotkey_bind = raw; }
-                                #[cfg(target_os = "android")]
-                                { new_config.android.hide_ingame_ui_hotkey_bind = raw; }
-
-                                save_and_reload_config(new_config);
-                            })));
+                        self.open_keybind_window(|config, raw| {
+                            #[cfg(target_os = "windows")]
+                            { config.windows.hide_ingame_ui_hotkey_bind = raw; }
+                            #[cfg(target_os = "android")]
+                            { config.android.hide_ingame_ui_hotkey_bind = raw; }
                         });
                     }
 
@@ -6698,22 +6755,11 @@ impl ConfigEditor {
                 ui.label(t!("config_editor.race_stat_hud_toggle_key"));
                 ui.horizontal(|ui| {
                     if ui.button(t!("bind_key")).clicked() {
-                        std::thread::spawn(|| {
-                            let Some(gui_mutex) = Gui::instance() else { return };
-                            let mut gui = gui_mutex.lock().unwrap();
-                            gui.show_window(Box::new(SetKeybindWindow::new(|result| {
-                                let Some(raw) = result else { return };
-
-                                let hachimi = Hachimi::instance();
-                                let mut new_config = hachimi.config.load().as_ref().clone();
-
-                                #[cfg(target_os = "windows")]
-                                { new_config.windows.race_stat_hud_toggle_key = raw; }
-                                #[cfg(target_os = "android")]
-                                { new_config.android.race_stat_hud_toggle_key = raw; }
-
-                                save_and_reload_config(new_config);
-                            })));
+                        self.open_keybind_window(|config, raw| {
+                            #[cfg(target_os = "windows")]
+                            { config.windows.race_stat_hud_toggle_key = raw; }
+                            #[cfg(target_os = "android")]
+                            { config.android.race_stat_hud_toggle_key = raw; }
                         });
                     }
 
@@ -6844,22 +6890,11 @@ impl ConfigEditor {
                 ui.label(t!("config_editor.race_playback_key"));
                 ui.horizontal(|ui| {
                     if ui.button(t!("bind_key")).clicked() {
-                        std::thread::spawn(|| {
-                            let Some(gui_mutex) = Gui::instance() else { return };
-                            let mut gui = gui_mutex.lock().unwrap();
-                            gui.show_window(Box::new(SetKeybindWindow::new(|result| {
-                                let Some(raw) = result else { return };
-
-                                let hachimi = Hachimi::instance();
-                                let mut new_config = hachimi.config.load().as_ref().clone();
-
-                                #[cfg(target_os = "windows")]
-                                { new_config.windows.race_playback_key = raw; }
-                                #[cfg(target_os = "android")]
-                                { new_config.android.race_playback_key = raw; }
-
-                                save_and_reload_config(new_config);
-                            })));
+                        self.open_keybind_window(|config, raw| {
+                            #[cfg(target_os = "windows")]
+                            { config.windows.race_playback_key = raw; }
+                            #[cfg(target_os = "android")]
+                            { config.android.race_playback_key = raw; }
                         });
                     }
 
@@ -7433,12 +7468,24 @@ impl Window for ConfigEditor {
         let mut open = true;
         let mut open2 = true;
         let global_handle = Hachimi::instance().config.load();
-        let global_ptr = Arc::as_ptr(&global_handle) as usize;
-
         // sync config between diff windows
-        if global_ptr != self.last_ptr_config {
-            self.config = (**global_handle).clone();
-            self.last_ptr_config = global_ptr;
+        if !Arc::ptr_eq(&global_handle, &self.base_config) {
+            merge_config_diff(&mut self.config, &self.base_config, &global_handle);
+            self.base_config = Arc::clone(&global_handle);
+        }
+
+        match self.pending_keybinds.lock() {
+            Ok(mut binds) => {
+                for (setter, raw) in binds.drain(..) {
+                    setter(&mut self.config, raw);
+                }
+            }
+            Err(poisoned) => {
+                warn!("[gui] ConfigEditor pending_keybinds mutex poisoned, recovering");
+                for (setter, raw) in poisoned.into_inner().drain(..) {
+                    setter(&mut self.config, raw);
+                }
+            }
         }
         let mut config = std::mem::take(&mut self.config);
         self.poll_hachifonts();
