@@ -192,7 +192,9 @@ mod LiveTheaterInfo;
 pub mod DownloadPathRegister;
 pub mod SceneDefine;
 pub mod GameDefine;
+pub mod HomeDefine;
 pub mod MasterDataManager;
+pub mod MasterHomeEventSchedule;
 pub mod MasterItemExchangeTop;
 
 pub fn init() {
@@ -369,5 +371,6 @@ pub fn init() {
     LiveTheaterInfo::init(image);
     DownloadPathRegister::init(image);
     MasterDataManager::init(image);
+    MasterHomeEventSchedule::init(image);
     MasterItemExchangeTop::init(image);
 }
