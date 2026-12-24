@@ -574,7 +574,7 @@ fn init_device_renderer(
         return Err(e);
     }
 
-    info!(
+    debug!(
         "Vulkan painter initialized (format={}, srgb={}, queue_family={})",
         format.as_raw(),
         is_srgb_format(format),
