@@ -215,7 +215,7 @@ pub fn on_LoadAsset(_bundle: *mut Il2CppObject, this: *mut Il2CppObject, name: &
                     }
                 }
                 else {
-                    let size = StoryTimelineTextClipData::get_Size(this);
+                    let size = StoryTimelineTextClipData::get_Size(clip_data);
                     if size == StoryTimelineTextClipData::FontSize_Default {
                         if let Some(fitted) = utils::wrap_fit_text(text, line_width, line_count, font_size) {
                             modified_text = Some(fitted);
