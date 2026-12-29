@@ -185,10 +185,10 @@ extern "C" fn on_click_skill_button(_ptr: usize, skill_id: i32) {
     );
 }
 
-type UpdateItemGlobalTwFn = extern "C" fn(this: *mut Il2CppObject, skill_info: *mut Il2CppObject, is_plate_effect_enable: bool, resource_hash: i32);
-extern "C" fn UpdateItemGlobalTw(this: *mut Il2CppObject, skill_info: *mut Il2CppObject, is_plate_effect_enable: bool, resource_hash: i32) {
+type UpdateItemGlobalFn = extern "C" fn(this: *mut Il2CppObject, skill_info: *mut Il2CppObject, is_plate_effect_enable: bool, resource_hash: i32);
+extern "C" fn UpdateItemGlobal(this: *mut Il2CppObject, skill_info: *mut Il2CppObject, is_plate_effect_enable: bool, resource_hash: i32) {
     UpdateItemCommon(this, skill_info, || {
-        get_orig_fn!(UpdateItemGlobalTw, UpdateItemGlobalTwFn)(this, skill_info, is_plate_effect_enable, resource_hash);
+        get_orig_fn!(UpdateItemGlobal, UpdateItemGlobalFn)(this, skill_info, is_plate_effect_enable, resource_hash);
     });
 }
 
@@ -197,13 +197,13 @@ pub fn init(umamusume: *const Il2CppImage) {
     find_nested_class_or_return!(PartsSingleModeSkillListItem, Info);
 
     match Hachimi::instance().game.region {
-        Region::Japan => {
+        Region::Japan | Region::Taiwan => {
             let UpdateItem_addr = get_method_addr(PartsSingleModeSkillListItem, c"UpdateItem", 5);
             new_hook!(UpdateItem_addr, UpdateItemJp);
         }
-        _ => { // tw/global
+        _ => { // global
             let UpdateItem_addr = get_method_addr(PartsSingleModeSkillListItem, c"UpdateItem", 3);
-            new_hook!(UpdateItem_addr, UpdateItemGlobalTw);
+            new_hook!(UpdateItem_addr, UpdateItemGlobal);
         }
     }
 
