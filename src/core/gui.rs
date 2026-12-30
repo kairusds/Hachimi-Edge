@@ -2179,33 +2179,20 @@ impl RaceStatHud {
     }
 
     fn collect_course_info() -> Option<RaceCourseInfo> {
-        use crate::il2cpp::hook::umamusume::{RaceInfo, RacePhaseCalculator};
+        use crate::il2cpp::hook::umamusume::RaceInfo;
 
         let race_info = RaceManager::get_RaceInfo();
         if race_info.is_null() {
             return None;
         }
 
-        if Hachimi::instance().game.region == Region::Global {
-            let phase_calc = RaceInfo::get_PhaseCalc(race_info);
-            if phase_calc.is_null() {
-                return None;
-            }
-
-            return Some(RaceCourseInfo {
-                course_distance: RaceInfo::get_CourseDistance(race_info) as f32,
-                phase_middle: RacePhaseCalculator::get_PhaseMiddleStartDistance(phase_calc),
-                phase_end: RacePhaseCalculator::get_PhaseEndStartDistance(phase_calc),
-                phase_last: RacePhaseCalculator::get_PhaseLastStartDistance(phase_calc)
-            });
-        }
-
+        let phases = RaceInfo::phase_distances(race_info);
         Some(RaceCourseInfo {
             // the umas start at the gate, so the bar total includes the run up
-            course_distance: (RaceInfo::get_CourseOnlyDistance(race_info) + RaceInfo::get_RunUpDistance(race_info)) as f32,
-            phase_middle: RaceInfo::get_PhaseMiddleStartDistance(race_info),
-            phase_end: RaceInfo::get_PhaseEndStartDistance(race_info),
-            phase_last: RaceInfo::get_PhaseLastStartDistance(race_info)
+            course_distance: RaceInfo::course_distance(race_info) as f32,
+            phase_middle: phases.middle,
+            phase_end: phases.end,
+            phase_last: phases.last
         })
     }
 
@@ -6555,9 +6542,14 @@ impl ConfigEditor {
                 ui.end_row();
             }
 
-            if should_show_option(search, &t!("config_editor.cyspring_mono_uncap_frame_scale")) {
-                ui.label(t!("config_editor.cyspring_mono_uncap_frame_scale"));
-                ui.checkbox(&mut config.cyspring_mono_uncap_frame_scale, "");
+            if config.physics_update_mode == Some(SpringUpdateMode::Mode60FPS)
+                && should_show_option(search, &t!("config_editor.cyspring_frame_scale"))
+            {
+                ui.label(t!("config_editor.cyspring_frame_scale"));
+                ui.horizontal(|ui| {
+                    ui.add(egui::Slider::new(&mut config.cyspring_frame_scale, 30.0..=300.0).step_by(1.0));
+                    ui.add(egui::DragValue::new(&mut config.cyspring_frame_scale).speed(1.0).range(30.0..=300.0));
+                });
                 ui.end_row();
             }
 

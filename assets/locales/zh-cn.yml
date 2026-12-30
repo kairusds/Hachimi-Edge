@@ -228,6 +228,7 @@ config_editor:
   disable_skill_name_translation: "禁用技能名称翻译"
   disable_factor_name_translation: "禁用因子名称翻译"
   cyspring_mono_uncap_frame_scale: "恢复旧版 CySpring 物理行为"
+  cyspring_frame_scale: "CySpring 物理帧缩放（60FPS）"
   hide_ingame_ui_hotkey: "隐藏游戏内 UI 快捷键"
   hide_ingame_ui_hotkey_info: >-
     此选项允许使用快捷键切换游戏内 UI 界面的显示。

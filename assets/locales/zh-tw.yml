@@ -158,6 +158,7 @@ config_editor:
   force_allow_dynamic_camera: "強制允許動態相機"
   live_theater_allow_same_chara: "演唱會劇場中\n允許設置相同角色"
   physics_update_mode: "物理運算模式"
+  cyspring_frame_scale: "CySpring 物理幀縮放（60FPS）"
   disable_skill_name_translation: "停用技能名稱翻譯"
   hide_ingame_ui_hotkey: "隱藏遊戲內 UI 快捷鍵"
   hide_ingame_ui_hotkey_info: >-

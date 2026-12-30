@@ -241,6 +241,7 @@ config_editor:
   live_theater_allow_same_chara: "Live theater allow same chara"
   physics_update_mode: "Physics update mode"
   cyspring_mono_uncap_frame_scale: "CySpring Mono Frame Scale Uncap"
+  cyspring_frame_scale: "CySpring frame scale (60FPS)"
   disable_skill_name_translation: "Disable skill name translation"
   disable_factor_name_translation: "Disable factor name translation"
   skill_data_desc: "Skill data descriptions"

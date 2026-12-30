@@ -117,11 +117,7 @@ fn reached_course_end(player_info: *mut Il2CppObject) -> bool {
     let race_info = RaceManager::get_RaceInfo();
     if race_info.is_null() { return false; }
 
-    let course_distance = if Hachimi::instance().game.region == Region::Global {
-        RaceInfo::get_CourseDistance(race_info) as f32
-    } else {
-        (RaceInfo::get_CourseOnlyDistance(race_info) + RaceInfo::get_RunUpDistance(race_info)) as f32
-    };
+    let course_distance = RaceInfo::course_distance(race_info) as f32;
     if course_distance <= 0.0 { return false; }
 
     get__distance(player_info) >= course_distance

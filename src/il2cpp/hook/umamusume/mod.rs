@@ -176,7 +176,7 @@ mod TitleViewController;
 #[cfg(target_os = "windows")]
 pub mod MainGameInitializer;
 pub mod Director;
-mod CySpringNative;
+pub(crate) mod CySpringNative;
 pub mod LiveViewController;
 pub mod LiveTimeController;
 pub mod HomeViewController;

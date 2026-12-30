@@ -230,6 +230,7 @@ impl Hachimi {
 
         new_config.language.set_locale();
         self.config.store(Arc::new(new_config));
+        crate::il2cpp::hook::umamusume::CySpringNative::sync_native_mode();
 
         if Hachimi::is_initialized() && self.hooking_finished.load(atomic::Ordering::Relaxed) {
             Hachimi::instance().start_translation_updater_thread();
@@ -250,6 +251,7 @@ impl Hachimi {
 
         config.language.set_locale();
         self.config.store(Arc::new(config));
+        crate::il2cpp::hook::umamusume::CySpringNative::sync_native_mode();
 
         let new_config = self.config.load();
         if new_config.selected_tl_repo_id != old_id {
@@ -929,6 +931,8 @@ pub struct Config {
     pub physics_update_mode: Option<SpringUpdateMode>,
     #[serde(default)]
     pub cyspring_mono_uncap_frame_scale: bool,
+    #[serde(default = "Config::default_cyspring_frame_scale")]
+    pub cyspring_frame_scale: f32,
     #[serde(default = "Config::default_ui_animation_scale")]
     pub ui_animation_scale: f32,
     #[serde(default)]
@@ -988,6 +992,7 @@ impl Config {
     fn default_story_tcps_multiplier() -> f32 { 3.0 }
     fn default_meta_index_url() -> String { "https://gitlab.com/umatl/hachimi-meta/-/raw/main/meta.json".to_owned() }
     fn default_ui_animation_scale() -> f32 { 1.0 }
+    fn default_cyspring_frame_scale() -> f32 { 150.0 }
     fn default_live_vocals_swap() -> [i32; 6] { [0; 6] }
     fn default_champions_live_resource_id() -> i32 { 15 }
     fn default_champions_live_year() -> i32 { 2025 }
